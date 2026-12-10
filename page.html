@@ -661,6 +661,10 @@ button,a{touch-action:manipulation}
 .mupsrc button.on{box-shadow:inset 0 0 0 2px #34c759;background:rgba(52,199,89,.12)}.mupsrc .an,.mupsrc img{width:48px;height:48px}
 .mods [data-mupm]{cursor:pointer}.mods [data-mupm].on{box-shadow:inset 0 0 0 2px #34c759;background:rgba(52,199,89,.12)}
 .mupd{margin-top:4px}.tgb:disabled{opacity:.5}
+
+/* ===== економія: поки нічого не відбувається, анімації на сторінці стоять ===== */
+body:not(.act) #v *,body:not(.act) #v *::before,body:not(.act) #v *::after{animation-play-state:paused!important}
+#v .done,#v .done *,#v .win,#v .win *,#v .lose,#v .lose *,#v .jack,#v .jack *,#v .boom,#v .boom *,#v .wptr.tk{animation-play-state:running!important}
 </style></head><body>
 <div class="app"><div class="head"><div class="row1"><div class="ttl">Подарунки</div>
 <div class="bal"><svg class="st" viewBox="0 0 24 24"><path d="M12 1.8l3.1 6.6 7.2.9-5.3 5 1.4 7.1L12 17.9l-6.4 3.5L7 14.3l-5.3-5 7.2-.9z" fill="#ffb800"/></svg><span id="bal">…</span></div>
@@ -674,7 +678,8 @@ const tg=null;if(matchMedia('(prefers-color-scheme: dark)').matches)document.doc
 
 const STAR='<svg class="st" viewBox="0 0 24 24"><path d="M12 1.8l3.1 6.6 7.2.9-5.3 5 1.4 7.1L12 17.9l-6.4 3.5L7 14.3l-5.3-5 7.2-.9z" fill="#ffb800"/></svg>';
 const $=id=>document.getElementById(id);
-let M,S={bal:0,inv:[],bonusIn:0},tab='shop',caseI=null,src=null,tgt=null,busy=false,bonusAt=0;
+let M,S={bal:0,inv:[],bonusIn:0},tab='shop',caseI=null,src=null,tgt=null,bonusAt=0;
+let _busy=false;Object.defineProperty(window,'busy',{get:()=>_busy,set:v=>{_busy=!!v;document.body.classList.toggle('act',_busy)}});
 const G=id=>M.gifts.find(g=>g.id===id)||(M.extra||[]).find(g=>g.id===id)||{id,name:(M.names||{})[id]||'Подарунок',price:0,limited:false,ok:[],models:[{n:'?',w:1}],pats:[{n:'?',w:1}]};
 const IT=u=>S.inv.find(x=>x.u===u);
 const val=it=>Math.floor(G(it.g).price*(it.c?it.c.k:1));
@@ -694,7 +699,7 @@ const lvOf=src=>{let m=src.match(/^\/f\/op\/([^/]+)\.png$/);if(m)return 'oj/'+m[
 const IMG=src=>{const lv=lvOf(src);return '<div class="an"'+(lv?' data-lv="'+lv+'"':'')+'><img loading="lazy" decoding="async" src="'+src+'" alt="" onerror="this.style.visibility=\'hidden\'"></div>'};
 /* ---- живі анімації у списках: тільки видимі, з лімітом, canvas, пауза у фоні ---- */
 const LIVE=(()=>{const MAX=innerWidth<620?12:28,on=new Set(),want=new Set();let scrolling=0,tm=0;
- const skip=el=>RM||!window.lottie||tab!=='mine'||el.closest('.strip,.reels,.reel,.burn,.pack,.slotc,.case .ths');
+ const skip=el=>true||el.closest('.strip,.reels,.reel,.burn,.pack,.slotc,.case .ths');
  const stop=el=>{if(el._lv){try{el._lv.destroy()}catch(e){}el._lv=null}const c=el.querySelector('.lvc');c&&c.remove();el.classList.remove('live');on.delete(el)};
  const start=el=>{if(on.has(el)||on.size>=MAX)return;on.add(el);const c=el.dataset.lv;getT(c).then(t=>{if(!on.has(el)||!el.isConnected)return stop(el);const d=document.createElement('div');d.className='lvc';el.appendChild(d);
    const a=lottie.loadAnimation({container:d,renderer:'canvas',loop:true,autoplay:!document.hidden,animationData:JSON.parse(t),rendererSettings:{dpr:Math.min(devicePixelRatio||1,2),clearCanvas:true,preserveAspectRatio:'xMidYMid meet'}});
@@ -849,7 +854,7 @@ function render0(){$('seg').innerHTML=TABS.map(([k,t,ic])=>'<button data-t="'+k+
  if(tab==='cases'){if(caseI===null)v.innerHTML='<div class="chead"><b>Паки</b><span>Зривай пак, крути стрічку й вибивай подарунки. Чим дорожчий пак, тим крутіший дроп.</span></div>'+spdSel()+'<div class="cases3">'+M.cases.map((c,i)=>caseCard(c,i)).join('')+'</div>';
   else{const c=M.cases[caseI],top=topOf(c);v.innerHTML='<button class="cback" data-back>‹ Усі паки</button><div class="chero" style="'+cvars(c)+'"><div class="cglow"></div><div class="rays on"></div><div class="cstage" id="cst">'+crate(c,top,1)+'</div><div class="cht"><b>'+esc(c.name)+'</b><span>'+esc(c.desc)+'</span>'+ctags(c)+'</div></div><div class="roller r3d" style="'+cvars(c)+'"><div class="mk"></div><div class="strip" id="strip"></div></div><button class="big copen" id="open" style="'+cvars(c)+'"><span>Відкрити</span>'+price(c.price)+'</button><div class="h2">Що всередині · '+c.pool.length+'</div><div class="grid">'+c.pool.slice().sort((a,b)=>a.p-b.p).map(x=>card(x.id,'<span class="cnt rq '+rq(x.p)+'">'+(x.p*100).toFixed(x.p<.05?1:0)+'%</span><span class="rbar '+rq(x.p)+'"></span>')).join('')+'</div>';fill(c,null)}}
  if(tab==='mystery'||tab==='wheel'){game=tab;v.innerHTML=(game==='wheel'?wheelHTML():'<div class="chead"><b>Mystery Box</b><span>Що всередині — невідомо. Зірки, подарунок, рідкісний дроп або джекпот ×8.</span></div><div class="mxs">'+M.mystery.map((m,i)=>'<div class="mxc" style="--mc:'+m.color+'"><div class="mxglow"></div><div class="mxstage" id="mx'+i+'">'+mbox()+'</div><b class="mxn">'+esc(m.name)+'</b><div class="odds sm"><div><span>Зірки</span><b>41%</b></div><div><span>Подарунок</span><b>50%</b></div><div><span>Рідкісний дроп</span><b>8%</b></div><div><span>Джекпот ×8</span><b>1%</b></div></div><button class="big mxgo" data-mb="'+i+'">Відкрити · '+fmt(m.price)+' ⭐</button></div>').join('')+'</div>');}
- if(tab==='up'){if(upm==='craft')v.innerHTML=upSw()+craftHTML();else if(upm==='model'){v.innerHTML=upSw()+mupHTML();v.querySelectorAll('.an[data-c]').forEach(play)}else{renderUp();v.insertAdjacentHTML('afterbegin',upSw())}}
+ if(tab==='up'){if(upm==='craft')v.innerHTML=upSw()+craftHTML();else if(upm==='model'){v.innerHTML=upSw()+mupHTML()}else{renderUp();v.insertAdjacentHTML('afterbegin',upSw())}}
  if(tab==='ids')v.innerHTML=idsTab();
  hyd(v)}
 const rq=p=>p<.01?'q4':p<.04?'q3':p<.12?'q2':'q1';
@@ -929,7 +934,7 @@ function mupHTML(){const own=S.inv.filter(x=>!x.c&&G(x.g)&&!G(x.g).basic&&(G(x.g
  if(!own.length)return head+'<div class="sub">Немає звичайних подарунків, які можна покращити. Купи в магазині.</div>';
  const it=IT(mupS),g=G(it.g),ic=Math.ceil(g.price*M.improve);if(mupM!==null&&!(g.ok||[]).includes(mupM))mupM=null;
  const ch=mupM!==null?tchance(g,mupM):0,R=80,C=2*Math.PI*R,arc=Math.max(C*ch,3);
- return head+'<div class="tgd mupd" id="tgd"><svg viewBox="0 0 200 200"><circle cx="100" cy="100" r="'+R+'" class="tgr"/>'+(mupM!==null?'<circle cx="100" cy="100" r="'+R+'" class="tgz" style="stroke-dasharray:'+arc.toFixed(1)+' '+C.toFixed(1)+'"/>':'')+'</svg><div class="tgn" id="tgn"><i></i></div><div class="tgm">'+(mupM!==null?A('mj/'+g.id+'/'+mupM):IMG('/f/op/'+g.id+'.png'))+'</div></div>'+
+ return head+'<div class="tgd mupd" id="tgd"><svg viewBox="0 0 200 200"><circle cx="100" cy="100" r="'+R+'" class="tgr"/>'+(mupM!==null?'<circle cx="100" cy="100" r="'+R+'" class="tgz" style="stroke-dasharray:'+arc.toFixed(1)+' '+C.toFixed(1)+'"/>':'')+'</svg><div class="tgn" id="tgn"><i></i></div><div class="tgm">'+(mupM!==null?IMG('/f/mp/'+g.id+'/'+mupM+'.png'):IMG('/f/op/'+g.id+'.png'))+'</div></div>'+
  '<div class="mvpc"><b>'+(mupM!==null?fp(ch*100):'—')+'</b><span>'+(mupM!==null?esc(g.models[mupM].n)+' · '+odds1(ch):'обери модель нижче')+'</span></div>'+
  '<button class="big tgb" id="mupgo" data-mupgo'+(mupM===null?' disabled':'')+'>🎯 Апгрейд у модель · '+fmt(ic)+' ⭐</button>'+
  '<div class="h2">Подарунок · '+esc(g.name)+'</div><div class="mupsrc">'+own.map(x=>'<button data-mups="'+x.u+'" class="'+(x.u===mupS?'on':'')+'">'+IMG(png(x))+'</button>').join('')+'</div>'+
@@ -968,7 +973,7 @@ async function doCraft(){if(busy||craftSel.length!==5)return;busy=true;const ids
 let SPD=1;try{SPD=+localStorage.getItem('spd')||1}catch(e){}
 const spdSel=()=>'<div class="spdsel"><span>Анімації:</span>'+[[.6,'Швидко'],[1,'Звичайно'],[1.6,'Довго']].map(([v,n])=>'<button data-spd="'+v+'" class="'+(SPD===v?'on':'')+'">'+n+'</button>').join('')+'</div>';
 function gch(x,i){const cs=[...x.code];if(cs[i]!=='◇')return esc(cs[i]);let k=0;for(let j=0;j<i;j++)if(cs[j]==='◇')k++;return '<i class="idg">'+A('oj/'+((x.gs||[])[k]||''))+'</i>'}
-function idh(code,gs,live){let k=0;return [...(code||'')].map(ch=>{if(ch!=='◇')return esc(ch);const g=(gs||[])[k++]||'';return '<i class="idg">'+(live&&g?A('oj/'+g):'<img src="/f/op/'+g+'.png" alt="">')+'</i>'}).join('')}
+function idh(code,gs,live){let k=0;return [...(code||'')].map(ch=>{if(ch!=='◇')return esc(ch);const g=(gs||[])[k++]||'';return '<i class="idg">'+(false&&g?A('oj/'+g):'<img src="/f/op/'+g+'.png" alt="">')+'</i>'}).join('')}
 function boostSheet(u){const it=IT(u),g=G(it.g);window._bu=u;window._bsel=null;window._bg=g.id;const cost=Math.ceil(g.price*M.improve)*2;
  sheet('<div style="font-size:46px">⚡</div><h3>Бустер покращення</h3><div class="sub">Обери модель, фон або символ — шанс на нього зросте втричі. Одноразово, коштує як два покращення.</div><div class="mtabs"><button data-bt="m" class="on">Моделі</button><button data-bt="b">Фони</button><button data-bt="s">Символи</button></div><div class="mods bsel" id="btv">'+blist(g,'m')+'</div><button class="big" id="bgo" data-improveb disabled>Обери, що бустити</button>');window._bcost=cost}
 function blist(g,k){const W=k==='m'?(g.ok||[]).map(i=>[i,g.models[i].w,g.models[i].n,IMG('/f/mp/'+g.id+'/'+i+'.png')]):k==='b'?M.backdrops.map((x,i)=>[i,x[4],x[0],'<i class="bsw" style="background:radial-gradient(circle,'+x[1]+','+x[2]+')"></i>']):(g.pats||[]).map((x,i)=>[i,x.w,x.n,'<i class="psw" style="-webkit-mask-image:url(/f/pp/'+g.id+'/'+i+'.png);mask-image:url(/f/pp/'+g.id+'/'+i+'.png)"></i>']);
