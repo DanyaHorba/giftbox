@@ -454,7 +454,7 @@ def build_cases():
         w = [1 / g["price"] ** 1.1 for g in pool]; t = sum(w); w = [x / t for x in w]
         ev = sum(g["price"] * p for g, p in zip(pool, w))
         if pc:   # очікувана цінність колекційних — швидка оцінка
-            mult = 3.3 + pb * 4.5 + pm * 4.5
+            mult = 1.7 + pb * 2.5 + pm * 3.0
             ev = ev * (1 - pc) + ev * mult * pc
         out.append({"name": name, "price": max(25, int(round(ev * CASE_MARKUP / 5) * 5)), "coll": pc, "black": pb, "mono": pm,
                     "color": col, "desc": desc, "pool": [{"id": g["id"], "p": round(p, 4)} for g, p in zip(pool, w)]})
@@ -534,49 +534,70 @@ def model_color(gid, i):
 def is_black_bd(b):
     return hex_hsl(BACKDROPS[b][1])[2] < 0.24 or "black" in BACKDROPS[b][0].lower() or "onyx" in BACKDROPS[b][0].lower()
 
-def mono_kind(gid, m, b):
-    """'black' — чорна модель на чорному фоні; 'mono' — колір моделі збігається з фоном; None — ні."""
+def _hd(a, b):
+    d = abs(a - b) % 360; return min(d, 360 - d)
+
+def look_kinds(gid, m, b):
+    """Як подарунок виглядає в цілому: модель + фон. Повертає список (назва, множник, ключ)."""
     col = model_color(gid, m)
-    if not col: return None
+    out = []
+    blk = is_black_bd(b)
+    if blk: out.append(("Чорний фон", 2.0, "blk"))
+    if not col: return out
     hm, sm, lm = col; hb, sb, lb = hex_hsl(BACKDROPS[b][1])
-    if is_black_bd(b) and lm < 0.33: return "black"
-    if sb < 0.16 and sm < 0.2 and abs(lm - lb) < 0.3: return "mono"
-    d = abs(hm - hb) % 360; d = min(d, 360 - d)
-    if sb >= 0.16 and sm >= 0.2 and d < 22: return "mono"
+    if blk and lm < 0.30 and sm < 0.45:
+        out.append(("Чорний монохром", 10.0, "black")); return out
+    if lb > 0.80 and lm > 0.72 and sm < 0.35:
+        out.append(("Білий монохром", 4.0, "white")); return out
+    gold_b = 33 <= hb <= 56 and sb > 0.45 and 0.35 <= lb <= 0.78
+    gold_m = 33 <= hm <= 56 and sm > 0.35 and 0.3 <= lm <= 0.8
+    if gold_b and gold_m:
+        out.append(("Золотий сет", 3.0, "gold")); return out
+    if (sb >= 0.25 and sm >= 0.25 and _hd(hm, hb) < 14 and abs(lm - lb) < 0.25) or \
+       (sb < 0.12 and sm < 0.12 and abs(lm - lb) < 0.15 and not blk):
+        out.append(("Монохром", 2.5, "mono")); return out
+    if blk and sm > 0.55 and 0.40 <= lm <= 0.75:
+        out.append(("Неон", 1.6, "neon")); return out
+    if abs(lm - lb) < 0.10 and _hd(hm, hb) > 70 and sm > 0.2 and sb > 0.2:
+        out.append(("Невдале поєднання", 0.75, "clash")); return out
+    if sb < 0.15 and sm < 0.15 and not blk:
+        out.append(("Тьмяний", 0.85, "dull"))
+    return out
+
+def mono_kind(gid, m, b):
+    for _, _, k in look_kinds(gid, m, b):
+        if k in ("black", "mono", "white", "gold"): return k
     return None
 
 # ---------- Оцінка колекційного подарунка ----------
 def coll_value(gid, c):
-    """Множник ціни та розбір, з чого він складається (як на ринку: рідкість + монохром + чорний фон + номер)."""
-    g = ALL[gid]; ms, ps = g["models"], g["pats"]
-    m = min(c["m"], len(ms) - 1); s = min(c["s"], len(ps) - 1); b = min(c["b"], len(BACKDROPS) - 1)
-    wmax = max(x["w"] for x in ms); bmax = max(x[4] for x in BACKDROPS); smax = max(x["w"] for x in ps)
-    parts = [["Покращення", 1.3],
-             ["Модель", (wmax / ms[m]["w"]) ** .5],
-             ["Фон", (bmax / BACKDROPS[b][4]) ** .35],
-             ["Символ", (smax / ps[s]["w"]) ** .25]]
-    if is_black_bd(b): parts.append(["Чорний фон", 2.2])
-    mk = mono_kind(gid, m, b)
-    if mk == "black": parts.append(["Чорний монохром", 12.0])
-    elif mk == "mono": parts.append(["Монохром", 2.5])
+    """Множник ціни: лише за загальний вигляд (чорний фон, монохром, золото…) і номер, не за окремі модель/фон/символ."""
+    g = ALL[gid]; ms = g["models"]
+    m = min(c["m"], len(ms) - 1); b = min(c["b"], len(BACKDROPS) - 1)
+    parts = [["Покращення", 1.3]]
+    lk = look_kinds(gid, m, b); mk = None
+    for name, f, key in lk:
+        parts.append([name, f])
+        if key in ("black", "mono", "white", "gold"): mk = key
     nf, _ = code_grade(c.get("code") or "")
     if nf > 1: parts.append(["Номер", nf])
     k = 1.0
     for p in parts: k *= p[1]
-    return round(min(k, 500), 2), [[n, round(f, 2)] for n, f in parts if f >= 1.05], mk
+    return round(min(k, 500), 2), [[n, round(f, 2)] for n, f in parts if abs(f - 1) > .01], mk
 
 def finish_coll(gid, c):
     c["nr"] = code_grade(c.get("code") or "")[1]
     c["k"], c["vt"], c["mono"] = coll_value(gid, c); c["blk"] = is_black_bd(c["b"]); return c
 
-def mk_coll(gid, black=0.0, mono=0.0):
+def mk_coll(gid, black=0.0, mono=0.0, boost=None):
     """Новий колекційний: модель, фон, символ, номер. black/mono — шанс підкрутити чорний фон або монохром (для кейсів)."""
     g = GIFTS.get(gid)
     if not g or g.get("basic") or not g["ok"]: return None   # звичайні подарунки Telegram не покращуються
     ok = g["ok"]
-    m = ok[wpick([g["models"][i]["w"] for i in ok])]
-    s = wpick([p["w"] for p in g["pats"]])
-    b = wpick([x[4] for x in BACKDROPS])
+    bt, bi = (boost or {}).get("t"), (boost or {}).get("i")
+    m = ok[wpick([g["models"][i]["w"] * (3 if bt == "m" and i == bi else 1) for i in ok])]
+    s = wpick([p["w"] * (3 if bt == "s" and k == bi else 1) for k, p in enumerate(g["pats"])])
+    b = wpick([x[4] * (3 if bt == "b" and k == bi else 1) for k, x in enumerate(BACKDROPS)])
     if black and random.random() < black:
         blacks = [i for i in range(len(BACKDROPS)) if is_black_bd(i)]
         if blacks: b = random.choice(blacks)
@@ -663,61 +684,106 @@ def mk_code():
 
 # ---------- Випадкові ID (купуються запакованими, розпаковуються як NFT) ----------
 ID_PRICE = 500
-ID_TIERS = [("Common", 1, "#8e9bb5"), ("Rare", 3, "#3fa7ff"), ("Extra Rare", 8, "#26d0c9"),
-            ("Epic", 25, "#b26bff"), ("Extra Epic", 100, "#ff3b6b")]
+ID_TIERS = [("C", 1, "#8e9bb5"), ("B", 3, "#3fa7ff"), ("A", 8, "#26d0c9"),
+            ("A+", 25, "#b26bff"), ("S+", 100, "#ff3b6b")]
 
-def mk_idcode():
-    """ID з трьох символів (A–Z, 0–9). Рівень залежить від візерунка."""
+ID_MYTH = ("777", "000", "999", "111", "GOD", "VIP", "TOP", "ACE", "WIN", "BOT", "BOS", "NFT")
+ID_STICKERS = ["⭐", "🔥", "💎", "👑", "🍀", "🎁", "🚀", "🌙", "⚡", "🎲", "🐸", "🦄", "🍒"]
+GIFT_CH = "◇"   # у коді ID: тут стоїть мініподарунок (його id у списку gs)
+def _id_tokens(c, gs=None):
+    """Розгортає ◇ у конкретні подарунки. Повертає (токени, рядок для візерунків)."""
+    gs = list(gs or []); toks = []; pseudo = ""; k = 0; mp = {}
+    for ch in c:
+        if ch == GIFT_CH:
+            g = gs[k] if k < len(gs) else "?"; k += 1
+            toks.append("g:" + g); pseudo += mp.setdefault(g, chr(0xE000 + len(mp)))
+        else: toks.append(ch); pseudo += ch
+    return toks, pseudo
+
+def id_score(c, gs=None):
+    """Наскільки гарний ID → (множник цінності, опис). Стікери-подарунки в ID роблять його дуже дорогим."""
+    if len(c) != 3: return 1.0, ""
+    toks, c = _id_tokens(c, gs)
+    st = [t for t in toks if t in ID_STICKERS or t.startswith("g:")]
+    sk, sl = 1.0, ""
+    if st:
+        if len(st) == 3: sk, sl = (1000.0, "3 однакові стікери") if len(set(st)) == 1 else (250.0, "3 стікери")
+        elif len(st) == 2: sk, sl = (100.0, "2 однакові стікери") if st[0] == st[1] else (50.0, "2 стікери")
+        else: sk, sl = 15.0, "Стікер"
+    if len(st) == 3: return sk, sl
+    k, lab = _id_pattern(c)
+    if st: return round(k * sk, 2), (lab + " + " if lab else "") + sl
+    return k, lab
+
+def _id_pattern(c):
+    best, lab = 1.0, ""
+    def cand(k, n):
+        nonlocal best, lab
+        if k > best: best, lab = k, n
+    if c in ID_MYTH: cand(100, "Легенда")
+    if c[0] == c[1] == c[2]: cand(40 if c.isdigit() else 30, "3 однакові")
+    if _seq(c): cand(15, "Послідовність")
+    if c.isdigit() and int(c) <= 10: cand(20, "Номер до 10")
+    elif c.isdigit() and int(c) <= 100: cand(6, "Номер до 100")
+    if c in CODE_WORDS: cand(12, "Слово")
+    if c[0] == c[2] and c[0] != c[1]: cand(4 * (1.5 if c.isdigit() or c.isalpha() else 1), "Дзеркальний")
+    if c.isdigit(): cand(3, "Тільки цифри")
+    if c.isalpha(): cand(2.5, "Тільки літери")
+    if len(set(c)) == 2 and c[0] != c[2]: cand(1.8, "Пара")
+    return float(best), lab
+
+def id_tier(c, gs=None):
+    k, _ = id_score(c, gs)
+    return 4 if k >= 50 else 3 if k >= 12 else 2 if k >= 4 else 1 if k >= 1.8 else 0
+
+def mk_idcode(sm=1.0):
+    """Випадковий ID з трьох символів. Частіше випадають «гарні» візерунки, а не каша з літер і цифр."""
     L, D = "ABCDEFGHIJKLMNOPQRSTUVWXYZ", "0123456789"
     r = random.random()
-    if r < 0.003:      # міфічний: три однакові цифри або слово
-        return random.choice(["777", "999", "000", "111", "ACE", "VIP", "TOP", "GOD", "WIN", "BOT"]), 4
-    if r < 0.018:      # легендарний: три однакові літери або послідовність
-        if random.random() < .5: return random.choice(L) * 3, 3
-        if random.random() < .5:
-            i = random.randint(0, 23); return L[i:i + 3], 3
-        i = random.randint(1, 7); return "".join(str(i + k) for k in range(3)), 3
-    if r < 0.065:      # епічний: лише цифри або лише літери
-        while True:
-            c = "".join(random.choices(D if random.random() < .5 else L, k=3))
-            if id_tier(c) == 2: return c, 2
-    if r < 0.21:       # рідкісний: є два однакові символи
-        while True:
-            a, b = random.choice(L + D), random.choice(L + D)
-            c = random.choice([a + a + b, a + b + a, b + a + a])
-            if id_tier(c) == 1: return c, 1
-    while True:        # звичайний
-        c = "".join(random.choices(L + D, k=3))
-        if id_tier(c) == 0: return c, 0
+    if r < .003: c = random.choice(ID_MYTH)
+    elif r < .018: c = random.choice(L + D) * 3
+    elif r < .038:
+        src = random.choice([L, D]); i = random.randrange(len(src) - 2); c = src[i:i + 3]
+        if random.random() < .5: c = c[::-1]
+    elif r < .055: c = "%03d" % random.randint(0, 10)
+    elif r < .085: c = random.choice(sorted(CODE_WORDS))
+    elif r < .10: c = "%03d" % random.randint(11, 100)
+    elif r < .18: a, b2 = random.choice(L + D), random.choice(L + D); c = a + b2 + a
+    elif r < .40: c = "".join(random.choices(D, k=3))
+    elif r < .70: c = "".join(random.choices(L, k=3))
+    else: c = "".join(random.choices(L + D, k=3))
+    r2 = random.random()
+    if r2 < .0005 * sm: c = "◇◆◆"                                         # три однакові стікери-подарунки
+    elif r2 < .0015 * sm: c = "◇◇◇"                                        # три різні
+    else: c = "".join("◇" if random.random() < .01 * sm else ch for ch in c)
+    return c, 0
 
-def id_tier(c):
-    if len(c) != 3: return 0
-    if c in ("777", "999", "000", "111", "ACE", "VIP", "TOP", "GOD", "WIN", "BOT"): return 4
-    if c[0] == c[1] == c[2]: return 3
-    if c.isalpha() and c.isupper() and ord(c[1]) - ord(c[0]) == 1 and ord(c[2]) - ord(c[1]) == 1: return 3
-    if c.isdigit() and int(c[1]) - int(c[0]) == 1 and int(c[2]) - int(c[1]) == 1: return 3
-    if c.isdigit() or c.isalpha(): return 2
-    if len(set(c)) < 3: return 1
-    return 0
-
-ID_PACKS = [  # кейси для ID
-    {"k": "basic", "name": "Звичайний", "price": 500,  "color": "#8e9bb5", "desc": "Будь-який ID"},
-    {"k": "digits","name": "Цифровий", "price": 3000, "color": "#26d0c9", "desc": "Тільки цифри · мінімум Extra Rare"},
-    {"k": "letters","name": "Буквений", "price": 3000, "color": "#b26bff", "desc": "Тільки літери · мінімум Extra Rare"},
-    {"k": "lucky", "name": "Lucky", "price": 6000, "color": "#ffb020", "desc": "4 спроби — береться найкраща"},
-    {"k": "pick",  "name": "Свій символ", "price": 2000, "color": "#3fa7ff", "desc": "Перший символ обираєш ти"},
+ID_PACKS = [  # 4 паки для ID
+    {"k": "basic",  "name": "Звичайний",  "price": 3500, "color": "#8e9bb5", "desc": "Будь-який ID"},
+    {"k": "letters","name": "Буквений",   "price": 6500, "color": "#b26bff", "desc": "Переважно літери · часто слова й однакові літери"},
+    {"k": "sticker","name": "Стікерний",  "price": 5000, "color": "#ff8a1f", "desc": "Шанс на стікер ×3"},
+    {"k": "digits", "name": "Цифровий",   "price": 7500, "color": "#26d0c9", "desc": "Переважно цифри · часто 777, 000 і малі номери"},
 ]
 def mk_idcode_kind(kind="basic", pref=""):
     L, D = "ABCDEFGHIJKLMNOPQRSTUVWXYZ", "0123456789"
+    if kind == "sticker":
+        return mk_idcode(3.0)
     if kind == "lucky":
         return max((mk_idcode() for _ in range(4)), key=lambda x: x[1])
     if kind in ("digits", "letters"):
-        src = D if kind == "digits" else L
+        main, other = (D, L) if kind == "digits" else (L, D)
         r = random.random()
-        if r < .02: c = random.choice(["777", "999", "000", "111"] if kind == "digits" else ["ACE", "VIP", "TOP", "GOD", "WIN", "BOT"])
-        elif r < .10: c = random.choice(src) * 3 if random.random() < .5 else (lambda i: src[i:i+3])(random.randint(0, len(src) - 3))
-        else: c = "".join(random.choices(src, k=3))
-        return c, id_tier(c)
+        if r < .02: c = random.choice([w for w in ID_MYTH if w.isdigit() == (kind == "digits")])
+        elif r < .10: c = random.choice(main) * 3
+        elif r < .17:
+            i = random.randrange(len(main) - 2); c = main[i:i + 3]
+            if random.random() < .5: c = c[::-1]
+        elif r < .30:
+            c = ("%03d" % random.randint(0, 100)) if kind == "digits" else random.choice(sorted(w for w in CODE_WORDS if w.isalpha()))
+        elif r < .50: a, b2 = random.choice(main), random.choice(main); c = a + b2 + a
+        else: c = "".join(random.choice(main) if random.random() < .85 else random.choice(other) for _ in range(3))
+        c = "".join("◇" if random.random() < .01 else ch for ch in c)
+        return c, 0
     if kind == "pick":
         p = (pref or "").upper()[:1]
         if not p or p not in L + D: p = random.choice(L + D)
@@ -732,8 +798,19 @@ def mk_idcode_kind(kind="basic", pref=""):
 WHEEL_SEG = [0, .5, 1.5, 0, 2, 0, .5, 3, 0, 1.5, 0, 5, 0, .5, 1.5, 0, 2, 0, 10, 50]
 WHEEL_P = {0: .47, .5: .20, 1.5: .15, 2: .10, 3: .04, 5: .028, 10: .01, 50: .002}
 
+def fill_id(x, code):
+    """Підставляє справжні подарунки замість ◇/◆ і рахує рідкість."""
+    gs = []; pool = [g["id"] for g in by_price()] or ["?"]
+    for ch in code:
+        if ch == "◇": gs.append(random.choice(pool))
+        elif ch == "◆": gs.append(gs[-1] if gs else random.choice(pool))
+    x["code"] = code.replace("◆", "◇"); x["gs"] = gs
+    x["t"] = id_tier(x["code"], gs); x["packed"] = False
+    x["v"] = id_value(x); x["lab"] = id_score(x["code"], gs)[1]
+    return x
+
 def id_value(x):
-    return ID_PRICE * ID_TIERS[x["t"]][1] if not x.get("packed") else ID_PRICE
+    return ID_PRICE if x.get("packed") else int(ID_PRICE * id_score(x.get("code", ""), x.get("gs"))[0])
 
 def new_item(gid, c=None):
     return {"u": secrets.token_hex(5), "g": gid, "c": c}
@@ -754,12 +831,17 @@ def load_player():
     u = kv_get("player")
     if not u:
         AZ, D = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789", "0123456789"
-        c, t = mk_idcode()
+        f = fill_id({}, mk_idcode()[0])
         u = {"bal": START_BALANCE, "inv": [], "last": 0, "nick": "Гравець", "since": int(time.time()), "st": {},
-             "pid": c, "pid_t": t}
+             "pid": f["code"], "pid_t": f["t"], "pid_gs": f["gs"]}
     u["inv"] = [x for x in u["inv"] if x.get("g") in ALL]
     refresh_values(u)
     u.setdefault("ids", []); u.setdefault("pid_t", 0)
+    for x in u["ids"]:          # переоцінка ID за новими правилами
+        if not x.get("packed") and len(x.get("code", "")) == 3: x["t"] = id_tier(x["code"], x.get("gs"))
+        x["v"] = id_value(x)
+        if not x.get("packed"): x["lab"] = id_score(x.get("code", ""), x.get("gs"))[1]
+    if len(u.get("pid", "")) == 3: u["pid_t"] = id_tier(u["pid"], u.get("pid_gs"))
     if not u.get("g15k"):  # одноразово: стартові 15 000 і для вже наявного гравця
         u["g15k"] = 1; u["bal"] = max(u["bal"], START_BALANCE); kv_set("player", u)
     return u
@@ -767,7 +849,7 @@ def load_player():
 def public(u):
     st = u.get("st", {}); lv, prog = level(st.get("spent", 0))
     return {"bal": u["bal"], "inv": u["inv"], "bonusIn": max(0, int(u["last"] + BONUS_EVERY - time.time())),
-            "pid": u["pid"], "pid_t": u.get("pid_t", 0), "ids": u.get("ids", []), "nick": u["nick"], "st": st, "lv": lv, "prog": round(prog, 3), "since": u["since"]}
+            "pid": u["pid"], "pid_t": u.get("pid_t", 0), "pid_gs": u.get("pid_gs", []), "ids": u.get("ids", []), "nick": u["nick"], "st": st, "lv": lv, "prog": round(prog, 3), "since": u["since"]}
 
 class GameError(Exception): pass
 
@@ -797,22 +879,31 @@ def action(name, b):
         out = []
         for x in u["ids"]:
             if x.get("packed"):
-                x["code"], x["t"] = mk_idcode_kind(x.get("kind", "basic"), x.get("pref", "")); x["packed"] = False; out.append(x)
+                fill_id(x, mk_idcode_kind(x.get("kind", "basic"), x.get("pref", ""))[0]); out.append(x)
         if not out: raise GameError("Немає запакованих ID")
         res["ids"] = out
+    elif name == "sell_ids":   # швидко продати багато ID: усі до певної рідкості
+        tmax = int(b.get("tmax", 0)); keep = []; got = 0; n = 0
+        for x in u["ids"]:
+            if not x.get("packed") and x.get("t", 0) <= tmax:
+                got += int(id_value(x) * SELL_RATE); n += 1
+            else: keep.append(x)
+        if not n: raise GameError("Немає ID такої рідкості")
+        u["ids"] = keep; u["bal"] += got; res = {"n": n, "got": got}
     elif name in ("unpack_id", "sell_id", "set_id"):
         x = next((i for i in u["ids"] if i["u"] == b.get("id")), None)
         if not x: raise GameError("Цього ID вже немає")
         if name == "unpack_id":
             if not x.get("packed"): raise GameError("Уже розпаковано")
-            x["code"], x["t"] = mk_idcode_kind(x.get("kind", "basic"), x.get("pref", "")); x["packed"] = False; res["id"] = x
+            fill_id(x, mk_idcode_kind(x.get("kind", "basic"), x.get("pref", ""))[0]); res["id"] = x
         elif name == "sell_id":
             u["ids"].remove(x); u["bal"] += int(id_value(x) * SELL_RATE)
         else:
             if x.get("packed"): raise GameError("Спочатку розпакуй")
             u["ids"].remove(x)
-            u["ids"].append({"u": secrets.token_hex(5), "packed": False, "code": u["pid"], "t": u.get("pid_t", 0)})
-            u["pid"], u["pid_t"] = x["code"], x["t"]
+            old = {"u": secrets.token_hex(5), "packed": False, "code": u["pid"], "gs": u.get("pid_gs", []), "t": u.get("pid_t", 0)}
+            old["v"] = id_value(old); old["lab"] = id_score(old["code"], old["gs"])[1]; u["ids"].append(old)
+            u["pid"], u["pid_t"], u["pid_gs"] = x["code"], x["t"], x.get("gs", [])
     elif name == "admin":   # адмін-панель: видати / забрати / встановити зірки
         if not ADMIN_CODE: raise GameError("Код адміна не задано (змінна ADMIN_CODE на Railway)")
         if not hmac.compare_digest(str(b.get("code", "")), ADMIN_CODE): raise GameError("Невірний код адміна")
@@ -854,7 +945,9 @@ def action(name, b):
     elif name == "buy":
         g = GIFTS.get(b.get("gift"))
         if not g: raise GameError("Немає такого подарунка")
-        pay(g["price"]); it = new_item(g["id"]); u["inv"].append(it); res["item"] = it
+        n = max(1, min(50, int(b.get("n", 1) or 1)))
+        pay(g["price"] * n); items = [new_item(g["id"]) for _ in range(n)]; u["inv"].extend(items)
+        res["item"] = items[0]; res["n"] = n
     elif name == "sell":
         it = find(b.get("item")); u["inv"].remove(it); u["bal"] += int(value(it) * SELL_RATE)
     elif name == "improve":
@@ -862,8 +955,13 @@ def action(name, b):
         if it.get("c"): raise GameError("Подарунок уже колекційний")
         if ALL.get(it["g"], {}).get("basic"): raise GameError("Цей подарунок не можна покращити")
         if it["g"] not in GIFTS: raise GameError("Цей подарунок ще перевіряється")
-        pay(math.ceil(ALL[it["g"]]["price"] * IMPROVE_RATE))
-        it["c"] = mk_coll(it["g"]); res["item"] = it; stat("improved")
+        cost = math.ceil(ALL[it["g"]]["price"] * IMPROVE_RATE)
+        bo = b.get("boost") or None
+        if bo:   # одноразовий бустер: ×3 шанс на обрану модель / фон / символ, коштує ще одне покращення
+            if bo.get("t") not in ("m", "b", "s"): raise GameError("Невірний бустер")
+            bo = {"t": bo["t"], "i": int(bo.get("i", -1))}; cost *= 2
+        pay(cost)
+        it["c"] = mk_coll(it["g"], boost=bo); res["item"] = it; res["boost"] = bo; stat("improved")
     elif name == "case":
         if not CASES: raise GameError("Кейси з'являться, коли перевіриться більше подарунків")
         c = CASES[int(b.get("i", 0)) % len(CASES)]
