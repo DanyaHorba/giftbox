@@ -822,6 +822,17 @@ def action(name, b):
         if op == "set": u["bal"] = max(0, n)
         else: u["bal"] = max(0, u["bal"] + n)
         res = {"bal": u["bal"]}
+    elif name == "craft":   # 5 подарунків → 1 новий
+        us = list(dict.fromkeys(b.get("items") or []))
+        if len(us) != 5: raise GameError("Для крафту потрібно рівно 5 подарунків")
+        its = [find(x) for x in us]
+        V = sum(value(x) for x in its)
+        r = random.random()
+        m = random.uniform(.6, 1.0) if r < .55 else random.uniform(1.0, 1.5) if r < .85 else random.uniform(1.5, 2.5) if r < .97 else random.uniform(3, 5)
+        g = gift_near(V * m * .9, V * m * 1.1)
+        for x in its: u["inv"].remove(x)
+        it = new_item(g["id"], mk_coll(g["id"]) if random.random() < .08 else None); u["inv"].append(it)
+        stat("crafts"); res = {"item": it, "spent": V}
     elif name == "gwheel":
         i = int(b.get("i", 0))
         if not 0 <= i < len(GWHEELS): raise GameError("Колесо ще готується")
