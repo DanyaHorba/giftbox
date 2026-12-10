@@ -376,7 +376,7 @@ def load_catalog():
             q = quote(n, safe="")
             try: return n, json.loads(http_get(f"{API}/models/{q}")), json.loads(http_get(f"{API}/patterns/{q}"))
             except Exception as e: print("  пропускаю", n, e); return n, None, None
-        with ThreadPoolExecutor(4) as ex: rows = list(ex.map(one, names))
+        with ThreadPoolExecutor(8) as ex: rows = list(ex.map(one, names))
         bds = json.loads(http_get(f"{API}/backdrops/{quote(names[0], safe='')}"))
         data = {"ts": time.time(), "backdrops": bds,
                 "gifts": [{"name": n, "models": m, "patterns": p} for n, m, p in rows if m and p]}
@@ -406,25 +406,47 @@ def refresh_ready():
         GWHEELS[:] = build_gwheels()
 
 def checker():
-    """Фоном перевіряє, які подарунки й моделі реально завантажуються (лише раз; результат — у базі)."""
+    """Фоном перевіряє, які подарунки й моделі реально завантажуються (лише раз; результат — у базі).
+    Два проходи: спершу оригінал + 4 перші моделі кожного подарунка (щоб усе швидко з'явилось),
+    потім решта моделей. Усе паралельно."""
     CHECK["running"] = True
     av = avail_get()
-    todo = [gid for gid in ALL if f"o:{gid}" not in av or any(f"m:{gid}:{i}" not in av for i in range(len(ALL[gid]["models"])))]
+    todo = [gid for gid in ALL if (f"o:{gid}" not in av or any(f"m:{gid}:{i}" not in av for i in range(len(ALL[gid]["models"]))))]
     CHECK["total"] = len(ALL); CHECK["done"] = len(ALL) - len(todo)
-    for gid in todo:
-        g = ALL[gid]
-        ok_o = asset("op", gid) is not None and asset("oj", gid) is not None
-        avail_set(f"o:{gid}", ok_o)
-        if ok_o:
-            with ThreadPoolExecutor(6) as ex:
-                res = list(ex.map(lambda i: (i, asset("mc", gid, i) is not None), range(len(g["models"]))))
-            avail_set_many([(f"m:{gid}:{i}", ok) for i, ok in res])
-            for i, ok in res:
-                if ok and f"{gid}:{i}" not in MCOL:
-                    raw = asset("mc", gid, i); MCOL[f"{gid}:{i}"] = png_color(raw) if raw else None
-            kv_set("mcol", MCOL)
-        CHECK["done"] += 1
-        refresh_ready()
+    last = [0.0]; mlock = threading.Lock()
+    def tick(force=False):
+        if force or time.time() - last[0] > 2:
+            last[0] = time.time(); refresh_ready()
+    def models(gid, idx):
+        idx = [i for i in idx if f"m:{gid}:{i}" not in av]
+        if not idx: return
+        with ThreadPoolExecutor(6) as ex:
+            res = list(ex.map(lambda i: (i, asset("mc", gid, i)), idx))
+        avail_set_many([(f"m:{gid}:{i}", raw is not None) for i, raw in res])
+        with mlock:
+            for i, raw in res:
+                if raw is not None and f"{gid}:{i}" not in MCOL: MCOL[f"{gid}:{i}"] = png_color(raw)
+    def first(gid):
+        try:
+            if f"o:{gid}" in av: ok_o = av[f"o:{gid}"] == 1
+            else:
+                ok_o = asset("op", gid) is not None and asset("oj", gid) is not None
+                avail_set(f"o:{gid}", ok_o)
+            if ok_o: models(gid, range(min(4, len(ALL[gid]["models"]))))
+            else: CHECK["done"] += 1
+            return ok_o
+        except Exception as e:
+            print("  перевірка", gid, e); return False
+    with ThreadPoolExecutor(5) as ex:
+        good = [gid for gid, ok in zip(todo, ex.map(lambda g: (first(g), tick())[0], todo)) if ok]
+    kv_set("mcol", MCOL); tick(True)
+    print(f"Швидкий прохід: готових колекцій {len(GIFTS)}. Догружаю решту моделей…")
+    def rest(gid):
+        try: models(gid, range(len(ALL[gid]["models"])))
+        except Exception as e: print("  перевірка", gid, e)
+        CHECK["done"] += 1; tick()
+    with ThreadPoolExecutor(4) as ex: list(ex.map(rest, good))
+    kv_set("mcol", MCOL); tick(True)
     CHECK["running"] = False
     print(f"Перевірку завершено: готових колекцій {len(GIFTS)} з {len(ALL)}.")
 
@@ -584,6 +606,8 @@ def coll_value(gid, c):
     k = 1.0
     for p in parts: k *= p[1]
     return round(min(k, 500), 2), [[n, round(f, 2)] for n, f in parts if abs(f - 1) > .01], mk
+
+TARGET_MULT, TARGET_MAX = 2, 0.05
 
 def finish_coll(gid, c):
     c["nr"] = code_grade(c.get("code") or "")[1]
@@ -978,6 +1002,26 @@ def action(name, b):
         if res["kind"] == "stars": u["bal"] += res["n"]
         else:
             it = new_item(res["g"], mk_coll(res["g"]) if res.get("coll") else None); u["inv"].append(it); res["item"] = it
+    elif name == "target":
+        # Ціль: спроба вибити конкретну модель. Шанс = природний ×2 (макс. 5%). Не вийшло — подарунок згорає (з утішним призом).
+        it = find(b.get("item")); g = GIFTS.get(it["g"])
+        if it.get("c"): raise GameError("Подарунок уже колекційний")
+        if not g or g.get("basic") or not g["ok"]: raise GameError("Цей подарунок не можна покращити")
+        m = int(b.get("m", -1))
+        if m not in g["ok"]: raise GameError("Такої моделі немає")
+        tot = sum(g["models"][i]["w"] for i in g["ok"])
+        ch = min(TARGET_MAX, g["models"][m]["w"] / tot * TARGET_MULT)
+        pay(math.ceil(g["price"] * IMPROVE_RATE))
+        ok = random.random() < ch; res = {"ok": ok, "chance": ch}; stat("target_ok" if ok else "target_fail")
+        if ok:
+            c = mk_coll(it["g"]); it["c"] = finish_coll(it["g"], {"code": c["code"], "nr": c.get("nr"), "m": m, "b": c["b"], "s": c["s"]}); res["item"] = it
+        else:
+            u["inv"].remove(it)
+            cb = consolation(value(it))
+            if cb["kind"] == "stars": u["bal"] += cb["n"]
+            elif cb["kind"] == "gift":
+                ci = new_item(cb["g"], mk_coll(cb["g"]) if cb.get("coll") else None); u["inv"].append(ci); cb["item"] = ci
+            res["cons"] = cb
     elif name == "upgrade":
         it, t = find(b.get("item")), GIFTS.get(b.get("tgt"))
         if not t or t["price"] <= value(it): raise GameError("Неможливий апгрейд")
