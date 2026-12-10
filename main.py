@@ -302,6 +302,28 @@ def gift_near(lo, hi):
     w = [1 / g["price"] ** .6 for g in pool]
     return random.choices(pool, w)[0]
 
+GWHEEL_DEF = [("Бронзове", 2000, "#d08a4b"), ("Срібне", 10000, "#9fb6d6"), ("Золоте", 50000, "#ffc531")]
+GW_SEG = [(.15, .16), (.25, .15), (.4, .14), (.6, .12), (.8, .11), (1.0, .09), (1.3, .07), (1.7, .055), (2, .04), (3, .03), (5, .02), (12, .015)]
+GWHEELS = []
+def build_gwheels():
+    gs = by_price(); out = []
+    if len(gs) < 4: return out
+    for name, P, col in GWHEEL_DEF:
+        segs, used = [], set()
+        for m, pr in GW_SEG:
+            tgt = P * m
+            cand = sorted((g for g in gs if g["id"] not in used), key=lambda g: abs(math.log(max(g["price"], 1) / tgt)))
+            g = cand[0] if cand else gs[0]; used.add(g["id"])
+            segs.append({"id": g["id"], "p": pr})
+        # гарний порядок на колесі: дорогі між дешевими
+        order = []
+        lo, hi = 0, len(segs) - 1
+        while lo <= hi:
+            order.append(segs[lo]); lo += 1
+            if lo <= hi: order.append(segs[hi]); hi -= 1
+        out.append({"name": name, "price": P, "color": col, "seg": order})
+    return out
+
 def mystery_roll(P):
     r = random.random()
     if r < .01: return {"kind": "stars", "n": P * 8, "jack": True}
@@ -382,6 +404,7 @@ def refresh_ready():
     with LOCK:
         GIFTS.clear(); GIFTS.update(ready)
         CASES[:] = build_cases()
+        GWHEELS[:] = build_gwheels()
 
 def checker():
     """Фоном перевіряє, які подарунки й моделі реально завантажуються (лише раз; результат — у базі)."""
@@ -797,6 +820,14 @@ def action(name, b):
         if op == "set": u["bal"] = max(0, n)
         else: u["bal"] = max(0, u["bal"] + n)
         res = {"bal": u["bal"]}
+    elif name == "gwheel":
+        i = int(b.get("i", 0))
+        if not 0 <= i < len(GWHEELS): raise GameError("Колесо ще готується")
+        W = GWHEELS[i]; pay(W["price"]); stat("wheel")
+        idx = random.choices(range(len(W["seg"])), [x["p"] for x in W["seg"]])[0]
+        gid = W["seg"][idx]["id"]; top = max(range(len(W["seg"])), key=lambda k: GIFTS[W["seg"][k]["id"]]["price"] if W["seg"][k]["id"] in GIFTS else 0)
+        it = new_item(gid, mk_coll(gid) if idx == top else None); u["inv"].append(it)
+        res = {"idx": idx, "item": it, "wheel": W}
     elif name == "wheel":
         bet = int(b.get("bet", 0))
         if bet < 100: raise GameError("Мінімальна ставка 100 ⭐")
@@ -863,7 +894,7 @@ def meta():
         inv = {x["g"] for x in (kv_get("player") or {}).get("inv", [])}
         extra = [{"id": gid, "name": ALL[gid]["name"], "price": ALL[gid]["price"], "limited": False, "ok": [],
                   "models": ALL[gid]["models"], "pats": ALL[gid]["pats"]} for gid in inv if gid in ALL and gid not in GIFTS]
-        return {"gifts": gifts, "extra": extra, "names": names, "cases": CASES, "backdrops": BACKDROPS, "mystery": MYSTERY, "wheel": WHEEL_SEG, "id_packs": ID_PACKS,
+        return {"gifts": gifts, "extra": extra, "names": names, "cases": CASES, "backdrops": BACKDROPS, "mystery": MYSTERY, "wheel": WHEEL_SEG, "gwheels": GWHEELS, "id_packs": ID_PACKS,
                 "sell": SELL_RATE, "id_price": ID_PRICE, "id_tiers": ID_TIERS, "edge": UP_EDGE, "max": UP_MAX, "improve": IMPROVE_RATE,
                 "check": {"done": CHECK["done"], "total": CHECK["total"], "running": CHECK["running"]}}
 
