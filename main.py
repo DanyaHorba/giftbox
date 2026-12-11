@@ -27,7 +27,7 @@ os.makedirs(CACHE, exist_ok=True)
 
 API = "https://api.changes.tg"
 UA = {"User-Agent": "Mozilla/5.0 (personal gift game)"}
-START_BALANCE, BONUS, BONUS_EVERY = 15000, 1000, 180
+START_BALANCE, BONUS, BONUS_EVERY = 1000, 1000, 180
 MYSTERY_PRICE, SELL_RATE, UP_EDGE, UP_MAX, IMPROVE_RATE = 300, 0.9, 0.92, 0.8, 0.5
 PRICES = [25, 50, 75, 100, 150, 200, 300, 500, 750, 1000, 1500, 2500]
 # Ринкова ціна колекцій у зірках Telegram (floor, ygift.app, 10.12.2026).
@@ -230,8 +230,9 @@ def http_get(url, timeout=30, tries=3):
         try:
             with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=timeout) as r:
                 return r.read()
-        except urllib.error.HTTPError:
-            raise
+        except urllib.error.HTTPError as e:
+            if e.code not in (429, 500, 502, 503, 504) or t == tries - 1: raise
+            time.sleep(2 + t * 3)   # сервер перевантажений — чекаємо й пробуємо ще
         except Exception:
             if t == tries - 1: raise
             time.sleep(1 + t)
@@ -248,6 +249,27 @@ def remote_url(kind, g, i=None):
     if kind == "mc": return f"{API}/model/{n}/{quote(g['models'][i]['n'], safe='')}.png?size=64"
     if kind == "pp": return f"{API}/pattern/{n}/{quote(g['pats'][i]['n'], safe='')}.png?size=64"
 
+def _vars(name):
+    out = [name]
+    for v in (name.replace("’", "'"), name.replace("'", "’"), name.replace("’", "").replace("'", ""), name.strip(), " ".join(w.capitalize() for w in name.split())):
+        if v not in out: out.append(v)
+    return out
+
+def url_variants(kind, g, i=None):
+    """Основна адреса + запасні варіанти назви (апостроф, регістр) — бо в базі назви інколи записані інакше."""
+    urls = [remote_url(kind, g, i)]
+    if kind in ("mj", "mp", "mc"):
+        n = quote(g["name"], safe=""); ext = {"mj": ".json", "mp": ".png?size=256", "mc": ".png?size=64"}[kind]
+        for gv in _vars(g["name"]):
+            for mv in _vars(g["models"][i]["n"]):
+                u = f"{API}/model/{quote(gv, safe='')}/{quote(mv, safe='')}{ext}"
+                if u not in urls: urls.append(u)
+    elif kind in ("oj", "op"):
+        for gv in _vars(g["name"])[1:]:
+            u = f"{API}/original/{quote(gv, safe='')}" + (".json" if kind == "oj" else ".png?size=256")
+            if u not in urls: urls.append(u)
+    return urls[:6]
+
 def asset(kind, gid, i=None):
     """Повертає байти картинки/анімації з дискового кешу або з інтернету (і кешує)."""
     g = ALL.get(gid)
@@ -263,7 +285,11 @@ def asset(kind, gid, i=None):
             raw = tg_file(g["file"] if kind == "oj" else (g["thumb"] or g["file"]))
             if kind == "op" and raw[:2] == b"\x1f\x8b": return None
         else:
-            raw = http_get(remote_url(kind, g, i))
+            raw = None; err = None
+            for url in url_variants(kind, g, i):
+                try: raw = http_get(url, timeout=45, tries=4); break
+                except Exception as e: err = e
+            if raw is None: raise err or Exception("missing")
         if kind.endswith("j"):
             if raw[:2] == b"\x1f\x8b": raw = gzip.decompress(raw)
             json.loads(raw)
@@ -405,6 +431,33 @@ def refresh_ready():
         CASES[:] = build_cases()
         GWHEELS[:] = build_gwheels()
 
+ATEST = {"running": False, "done": 0, "total": 0, "ok": 0, "bad": 0, "fixed": 0, "fails": []}
+def anim_test():
+    """Пробує завантажити анімацію кожного подарунка й кожної його моделі (з кешем на диску).
+    Що не завантажилось — ховається з гри, щоб ніде не було «мертвих» подарунків."""
+    ATEST.update(running=True, done=0, ok=0, bad=0, fixed=0, fails=[])
+    jobs = []
+    for gid, g in list(GIFTS.items()):
+        jobs.append((gid, None))
+        if not g.get("basic"): jobs += [(gid, i) for i in g.get("ok", [])]
+    ATEST["total"] = len(jobs); bad = []
+    def one(j):
+        gid, i = j
+        d = asset("oj", gid) if i is None else asset("mj", gid, i)
+        ATEST["done"] += 1
+        if d: ATEST["ok"] += 1
+        else:
+            ATEST["bad"] += 1; g = ALL[gid]
+            ATEST["fails"].append(g["name"] + ("" if i is None else " · " + g["models"][i]["n"]))
+            bad.append(f"o:{gid}" if i is None else f"m:{gid}:{i}")
+    try:
+        with ThreadPoolExecutor(4) as ex: list(ex.map(one, jobs))
+        if bad and len(bad) < 0.3 * max(1, len(jobs)):   # якщо падає майже все — це збій бази, нічого не ховаємо
+            avail_set_many([(k, False) for k in bad]); ATEST["fixed"] = len(bad)
+    finally:
+        refresh_ready(); ATEST["running"] = False
+        print(f"Тест анімацій: ок {ATEST['ok']}, не завантажились {ATEST['bad']} (сховано)")
+
 def checker():
     """Фоном перевіряє, які подарунки й моделі реально завантажуються (лише раз; результат — у базі).
     Два проходи: спершу оригінал + 4 перші моделі кожного подарунка (щоб усе швидко з'явилось),
@@ -420,7 +473,7 @@ def checker():
     def models(gid, idx):
         idx = [i for i in idx if f"m:{gid}:{i}" not in av]
         if not idx: return
-        with ThreadPoolExecutor(6) as ex:
+        with ThreadPoolExecutor(4) as ex:
             res = list(ex.map(lambda i: (i, asset("mc", gid, i)), idx))
         avail_set_many([(f"m:{gid}:{i}", raw is not None) for i, raw in res])
         with mlock:
@@ -607,7 +660,7 @@ def coll_value(gid, c):
     for p in parts: k *= p[1]
     return round(min(k, 500), 2), [[n, round(f, 2)] for n, f in parts if abs(f - 1) > .01], mk
 
-TARGET_MULT, TARGET_MAX = 2, 0.05
+TARGET_MULT, TARGET_MAX = 5, 0.5
 
 def finish_coll(gid, c):
     c["nr"] = code_grade(c.get("code") or "")[1]
@@ -782,11 +835,15 @@ def mk_idcode(sm=1.0):
     else: c = "".join("◇" if random.random() < .01 * sm else ch for ch in c)
     return c, 0
 
-ID_PACKS = [  # 4 паки для ID
+ID_REROLL = 1500   # ціна перекруту одного символу ID
+ID_PACKS = [  # паки для ID
     {"k": "basic",  "name": "Звичайний",  "price": 3500, "color": "#8e9bb5", "desc": "Будь-який ID"},
     {"k": "letters","name": "Буквений",   "price": 6500, "color": "#b26bff", "desc": "Переважно літери · часто слова й однакові літери"},
     {"k": "sticker","name": "Стікерний",  "price": 5000, "color": "#ff8a1f", "desc": "Шанс на стікер ×3"},
     {"k": "digits", "name": "Цифровий",   "price": 7500, "color": "#26d0c9", "desc": "Переважно цифри · часто 777, 000 і малі номери"},
+    {"k": "mirror", "name": "Дзеркальний","price": 4500, "color": "#4fc3f7", "desc": "Завжди дзеркальний (A1A) · шанс на три однакові"},
+    {"k": "gift",   "name": "Подарунковий","price": 14500,"color": "#ff4f9a", "desc": "Завжди є анімований подарунок у ID · шанс на 2–3"},
+    {"k": "legend", "name": "Легендарний","price": 17000, "color": "#ffc531", "desc": "Тільки круті: 3 однакові, послідовності, слова, 777"},
 ]
 def mk_idcode_kind(kind="basic", pref=""):
     L, D = "ABCDEFGHIJKLMNOPQRSTUVWXYZ", "0123456789"
@@ -807,6 +864,33 @@ def mk_idcode_kind(kind="basic", pref=""):
         elif r < .50: a, b2 = random.choice(main), random.choice(main); c = a + b2 + a
         else: c = "".join(random.choice(main) if random.random() < .85 else random.choice(other) for _ in range(3))
         c = "".join("◇" if random.random() < .01 else ch for ch in c)
+        return c, 0
+    if kind == "mirror":
+        A = L + D
+        if random.random() < .08: c = random.choice(A) * 3
+        else:
+            a, b2 = random.choice(A), random.choice(A)
+            while b2 == a: b2 = random.choice(A)
+            c = a + b2 + a
+        c = "".join("◇" if random.random() < .01 else ch for ch in c)
+        return c, 0
+    if kind == "gift":
+        base = mk_idcode()[0].replace("◇", random.choice(L + D)).replace("◆", random.choice(L + D))
+        r = random.random(); n = 3 if r < .01 else 2 if r < .07 else 1
+        pos = random.sample(range(3), n); c = list(base)
+        for i in pos: c[i] = "◇"
+        if n >= 2 and random.random() < .3:   # однакові подарунки
+            for i in sorted(pos)[1:]: c[i] = "◆"
+        return "".join(c), 0
+    if kind == "legend":
+        r = random.random()
+        if r < .06: c = random.choice(ID_MYTH)
+        elif r < .40: c = random.choice(L + D) * 3
+        elif r < .70:
+            m = random.choice([L, D]); i = random.randrange(len(m) - 2); c = m[i:i + 3]
+            if random.random() < .5: c = c[::-1]
+        else: c = random.choice(sorted(CODE_WORDS))
+        c = "".join("◇" if random.random() < .015 else ch for ch in c)
         return c, 0
     if kind == "pick":
         p = (pref or "").upper()[:1]
@@ -851,8 +935,25 @@ def level(xp):
     lo, hi = 150 * (lv - 1) ** 2, 150 * lv ** 2
     return lv, (xp - lo) / (hi - lo)
 
-def load_player():
-    u = kv_get("player")
+def pkey(user): return "player:" + user
+
+def fix_gs(u):
+    """Подарунки всередині ID, яких уже немає в грі (сховані/биті), замінюємо на живі — однакові лишаються однаковими."""
+    pool = [g["id"] for g in by_price()]
+    if not pool: return
+    mp = {}
+    def fx(gs):
+        out = []
+        for g in gs or []:
+            if g in GIFTS: out.append(g)
+            else: mp.setdefault(g, random.choice(pool)); out.append(mp[g])
+        return out
+    for x in u.get("ids", []):
+        if x.get("gs") and any(g not in GIFTS for g in x["gs"]): x["gs"] = fx(x["gs"])
+    if u.get("pid_gs") and any(g not in GIFTS for g in u["pid_gs"]): u["pid_gs"] = fx(u["pid_gs"])
+
+def load_player(user):
+    u = kv_get(pkey(user))
     if not u:
         AZ, D = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789", "0123456789"
         f = fill_id({}, mk_idcode()[0])
@@ -865,20 +966,227 @@ def load_player():
         if not x.get("packed") and len(x.get("code", "")) == 3: x["t"] = id_tier(x["code"], x.get("gs"))
         x["v"] = id_value(x)
         if not x.get("packed"): x["lab"] = id_score(x.get("code", ""), x.get("gs"))[1]
+    fix_gs(u)
     if len(u.get("pid", "")) == 3: u["pid_t"] = id_tier(u["pid"], u.get("pid_gs"))
     if not u.get("g15k"):  # одноразово: стартові 15 000 і для вже наявного гравця
-        u["g15k"] = 1; u["bal"] = max(u["bal"], START_BALANCE); kv_set("player", u)
+        u["g15k"] = 1; u["bal"] = max(u["bal"], START_BALANCE); kv_set(pkey(user), u)
     return u
 
 def public(u):
     st = u.get("st", {}); lv, prog = level(st.get("spent", 0))
-    return {"bal": u["bal"], "inv": u["inv"], "bonusIn": max(0, int(u["last"] + BONUS_EVERY - time.time())),
-            "pid": u["pid"], "pid_t": u.get("pid_t", 0), "pid_gs": u.get("pid_gs", []), "ids": u.get("ids", []), "nick": u["nick"], "st": st, "lv": lv, "prog": round(prog, 3), "since": u["since"]}
+    return {"user": u.get("user", ""), "bal": u["bal"], "inv": u["inv"], "bonusIn": max(0, int(u["last"] + BONUS_EVERY - time.time())),
+            "pid": u["pid"], "pid_t": u.get("pid_t", 0), "pid_gs": u.get("pid_gs", []), "ids": u.get("ids", []), "nick": u["nick"], "st": st, "lv": lv, "prog": round(prog, 3), "since": u["since"],
+            "sold": u.get("_sold", []), "notes": u.get("_notes", []), "req": u.get("req_pending")}
 
 class GameError(Exception): pass
 
-def action(name, b):
-    u = load_player(); res = {}; st = u["st"]
+# ---------------- Аукціон ----------------
+# Спільний для всіх акаунтів ринок уже покращених «крутих» подарунків (чорні фони, монохроми, рідкісні моделі,
+# гарні номери) до 3 000 000 ⭐. Щодоби — нові лоти; куплений лот зникає для всіх.
+AUC_N, AUC_MAX, AUC_MIN = 320, 3_000_000, 2_000
+MARKET_FEE, MARKET_MAX = 0.05, 30   # комісія маркету 5%, до 30 лотів на гравця
+
+def auc_lot(gid):
+    best = None
+    for _ in range(5):
+        c = mk_coll(gid, black=.45, mono=.35)
+        if not c: return None
+        if not best or c["k"] > best["k"]: best = c
+    price = int(ALL[gid]["price"] * best["k"] * random.uniform(1.08, 1.3))
+    if not (AUC_MIN <= price <= AUC_MAX): return None
+    return {"id": secrets.token_hex(4), "g": gid, "c": best, "price": price}
+
+def auction_lots():
+    day = int(time.time() // 86400); a = kv_get("auction") or {}
+    if a.get("day") != day or (a.get("n0", 0) < AUC_N and len(GIFTS) > a.get("ng", 0)):
+        pool = [gid for gid, g in GIFTS.items() if not g.get("basic") and len(g.get("ok", [])) > 1]
+        lots, tries = [], 0
+        while pool and len(lots) < AUC_N and tries < AUC_N * 12:
+            tries += 1; lot = auc_lot(random.choice(pool))
+            if lot: lots.append(lot)
+        lots.sort(key=lambda x: -x["price"])
+        bought = a.get("bought", 0) if a.get("day") == day else 0
+        a = {"day": day, "lots": lots, "n0": len(lots), "ng": len(GIFTS), "bought": bought}
+        kv_set("auction", a)
+    return a
+
+# ---------------- Запити зірок + Telegram-бот адміна ----------------
+REQ_AMOUNTS, REQ_COOLDOWN = [500, 1000, 2500, 5000, 10000], 300
+def fmtn(n): return f"{n:,}".replace(",", " ")
+
+def req_resolve(rid, ok, via, me=None, u_me=None):
+    """Схвалити/відхилити запит. Викликається з адмінки сайту або з кнопки в Telegram (тоді вже під LOCK)."""
+    reqs = kv_get("reqs") or []; r = next((x for x in reqs if x["id"] == rid), None)
+    if not r: raise GameError("Запит не знайдено")
+    if r["status"] != "wait": return r
+    same = me is not None and r["user"] == me
+    p = u_me if same else load_player(r["user"])
+    r["status"] = "ok" if ok else "no"; r["via"] = via; r["done"] = int(time.time())
+    if ok: p["bal"] += r["n"]
+    p.setdefault("note_new", []).append({"kind": "req", "ok": ok, "n": r["n"]}); p["note_new"] = p["note_new"][-20:]
+    if (p.get("req_pending") or {}).get("id") == rid: p.pop("req_pending", None)
+    if not same: kv_set(pkey(r["user"]), p)
+    kv_set("reqs", reqs)
+    if r.get("tg"): threading.Thread(target=tg_mark_req, args=(r,), daemon=True).start()
+    return r
+
+def tg_post(method, **data):
+    req = urllib.request.Request(f"https://api.telegram.org/bot{TG_TOKEN}/{method}", data=json.dumps(data).encode(), headers={"Content-Type": "application/json", **UA})
+    with urllib.request.urlopen(req, timeout=60) as f: d = json.loads(f.read())
+    if not d.get("ok"): raise RuntimeError(d)
+    return d["result"]
+
+def req_text(r):
+    st = {"wait": "⏳ Чекає", "ok": f"✅ Видано ({r.get('via', '')})", "no": f"❌ Відхилено ({r.get('via', '')})"}[r["status"]]
+    return (f"🙏 Запит зірок\n\n👤 {r['name']}\n⭐ {fmtn(r['n'])}\n💰 Баланс зараз: {fmtn(r.get('bal', 0))}"
+            + (f"\n💬 {r['msg']}" if r.get("msg") else "") + f"\n\n{st}")
+
+def tg_notify_req(r):
+    if not TG_TOKEN: return
+    sent = []
+    for chat in kv_get("admin_chats") or []:
+        try:
+            m = tg_post("sendMessage", chat_id=chat, text=req_text(r), reply_markup={"inline_keyboard": [[
+                {"text": f"✅ Дати {fmtn(r['n'])} ⭐", "callback_data": f"rq:{r['id']}:1"}, {"text": "❌ Ні", "callback_data": f"rq:{r['id']}:0"}]]})
+            sent.append([chat, m["message_id"]])
+        except Exception as e: print("  бот: не вдалося надіслати адміну", e)
+    if sent:
+        with LOCK:
+            reqs = kv_get("reqs") or []
+            for x in reqs:
+                if x["id"] == r["id"]: x["tg"] = sent
+            kv_set("reqs", reqs)
+
+def tg_mark_req(r):
+    for chat, mid in r.get("tg") or []:
+        try: tg_post("editMessageText", chat_id=chat, message_id=mid, text=req_text(r))
+        except Exception: pass
+
+def bot_loop():
+    """Слухає бота: /admin <код> — підписатися на запити; кнопки ✅/❌ — відповісти на запит."""
+    if not TG_TOKEN: return
+    try: tg_post("deleteWebhook")
+    except Exception: pass
+    off = 0
+    while True:
+        try: ups = tg_post("getUpdates", offset=off, timeout=25, allowed_updates=["message", "callback_query"])
+        except Exception as e:
+            time.sleep(10); continue
+        for up in ups:
+            off = up["update_id"] + 1
+            try:
+                if "message" in up:
+                    m = up["message"]; chat = m["chat"]["id"]; t = (m.get("text") or "").strip()
+                    if t.startswith("/admin"):
+                        code = t[6:].strip()
+                        if ADMIN_CODE and hmac.compare_digest(code, ADMIN_CODE):
+                            with LOCK:
+                                ch = kv_get("admin_chats") or []
+                                if chat not in ch: ch.append(chat); kv_set("admin_chats", ch)
+                            tg_post("sendMessage", chat_id=chat, text="✅ Готово! Тепер запити зірок від гравців GiftBox приходитимуть сюди, з кнопками «Дати» і «Ні».\n\nВідписатися: /stop")
+                        else: tg_post("sendMessage", chat_id=chat, text="❌ Невірний код адміна. Напиши: /admin ТВІЙ_КОД")
+                    elif t.startswith("/stop"):
+                        with LOCK: kv_set("admin_chats", [c for c in (kv_get("admin_chats") or []) if c != chat])
+                        tg_post("sendMessage", chat_id=chat, text="Більше не надсилаю запити.")
+                    elif t.startswith("/start"):
+                        tg_post("sendMessage", chat_id=chat, text="🎁 Це бот GiftBox.\nЯкщо ти адмін — напиши /admin ТВІЙ_КОД, і сюди приходитимуть запити зірок від гравців.")
+                elif "callback_query" in up:
+                    q = up["callback_query"]; chat = q["message"]["chat"]["id"]; d = q.get("data", "")
+                    if chat not in (kv_get("admin_chats") or []):
+                        tg_post("answerCallbackQuery", callback_query_id=q["id"], text="Ти не адмін"); continue
+                    if d.startswith("rq:"):
+                        _, rid, ok = d.split(":")
+                        with LOCK:
+                            try: r = req_resolve(rid, ok == "1", "бот"); txt = "Видано ✅" if ok == "1" else "Відхилено"
+                            except GameError as e: r = None; txt = str(e)
+                        tg_post("answerCallbackQuery", callback_query_id=q["id"], text=txt)
+                        if r:
+                            try: tg_post("editMessageText", chat_id=chat, message_id=q["message"]["message_id"], text=req_text(r))
+                            except Exception: pass
+            except Exception as e: print("  бот:", e)
+
+def admin_op(op, b, me, u_me):
+    """Усі дії адміна. `to` — логін гравця (порожньо = ти сам)."""
+    accs = kv_get("accounts") or {}
+    to = (b.get("to") or me).strip().lower()
+    if op == "users":
+        out = []
+        for k, a in accs.items():
+            p = u_me if k == me else (kv_get(pkey(k)) or {})
+            inv = p.get("inv", [])
+            out.append({"user": k, "name": a["name"], "created": a.get("created", 0), "bal": p.get("bal", 0), "inv": len(inv),
+                        "coll": sum(1 for x in inv if x.get("c")), "worth": sum(value(x) for x in inv if x["g"] in ALL),
+                        "ids": len(p.get("ids", [])), "pid": p.get("pid", ""), "st": p.get("st", {})})
+        out.sort(key=lambda x: -(x["bal"] + x["worth"]))
+        return {"users": out}
+    if op == "stats":
+        a = kv_get("auction") or {}
+        return {"accounts": len(accs), "gifts": len(GIFTS), "all": len(ALL), "check": dict(CHECK),
+                "auction": len(a.get("lots", [])), "auc_bought": a.get("bought", 0)}
+    if op == "reqs":
+        return {"reqs": (kv_get("reqs") or [])[:60], "bot": bool(TG_TOKEN), "admins": len(kv_get("admin_chats") or [])}
+    if op == "req":
+        return {"r": req_resolve(b.get("id"), bool(b.get("ok")), "сайт", me, u_me)}
+    if op == "auc":
+        kv_set("auction", {}); a = auction_lots(); return {"auction": len(a["lots"])}
+    if to not in accs: raise GameError("Такого гравця немає")
+    self_ = to == me
+    p = u_me if self_ else load_player(to)
+    r = {"to": to}
+    if op in ("give", "set"):
+        n = int(b.get("n", 0))
+        if abs(n) > 10**12: raise GameError("Забагато")
+        p["bal"] = max(0, n) if op == "set" else max(0, p["bal"] + n); r["bal"] = p["bal"]
+    elif op == "gift":
+        gid = b.get("gid"); g = GIFTS.get(gid)
+        if not g: raise GameError("Такого подарунка немає")
+        n = max(1, min(50, int(b.get("n", 1)))); items = []
+        for _ in range(n):
+            c = None
+            if b.get("coll"):
+                if g.get("basic") or not g.get("ok"): raise GameError("Цей подарунок не буває колекційним")
+                c0 = mk_coll(gid, black=bool(b.get("black")), mono=bool(b.get("mono")))
+                pick = lambda k, lim: int(b[k]) if str(b.get(k, "")).lstrip("-").isdigit() and 0 <= int(b[k]) < lim else None
+                m = pick("m", len(g["models"])); bk = pick("b", len(BACKDROPS)); sy = pick("s", len(g["pats"]))
+                code = str(b.get("serial") or "").strip().upper()[:3]
+                c = finish_coll(gid, {"code": code or c0["code"], "nr": c0.get("nr"), "m": c0["m"] if m is None or m not in g["ok"] else m,
+                                      "b": c0["b"] if bk is None else bk, "s": c0["s"] if sy is None else sy})
+            it = new_item(gid, c); p["inv"].append(it); items.append(it)
+        r["n"] = len(items); r["item"] = items[-1]
+    elif op == "id":
+        # * = подарунок-стікер. Наприклад "7*7", "***", "*", "AB". Для кожної * можна задати подарунок (gs), інакше випадковий.
+        code = str(b.get("idc") or "").strip().upper().replace("*", "◇")
+        if not re.fullmatch(r"[A-Z0-9◇]{1,3}", code): raise GameError("ID: 1–3 символи — латинські літери, цифри або * (подарунок)")
+        x = fill_id({"u": secrets.token_hex(5)}, code)
+        want = [g for g in (b.get("gs") or []) if g in GIFTS]
+        if want:
+            x["gs"] = [want[min(k, len(want) - 1)] for k in range(code.count("◇"))]
+            x["t"] = id_tier(x["code"], x["gs"]); x["v"] = id_value(x); x["lab"] = id_score(x["code"], x["gs"])[1]
+        p.setdefault("ids", []).append(x); r["id"] = x
+        if b.get("active"):   # одразу поставити як ID профілю
+            p["ids"].remove(x)
+            if p.get("pid"):
+                old = {"u": secrets.token_hex(5), "packed": False, "code": p["pid"], "gs": p.get("pid_gs", []), "t": p.get("pid_t", 0)}
+                old["v"] = id_value(old); old["lab"] = id_score(old["code"], old["gs"])[1]; p["ids"].append(old)
+            p["pid"], p["pid_t"], p["pid_gs"] = x["code"], x["t"], x["gs"]
+    elif op == "reset":
+        p = {}; kv_set(pkey(to), {}); p = load_player(to); p["user"] = accs[to]["name"]; p["nick"] = accs[to]["name"]
+        if self_: u_me.clear(); u_me.update(p)
+    elif op == "pw":
+        pw = str(b.get("p") or "")
+        if len(pw) < 4: raise GameError("Пароль: щонайменше 4 символи")
+        salt = secrets.token_hex(16); accs[to]["salt"] = salt; accs[to]["hash"] = _phash(pw, salt); kv_set("accounts", accs)
+    elif op == "delete":
+        if self_: raise GameError("Себе видалити не можна")
+        accs.pop(to); kv_set("accounts", accs); kv_set(pkey(to), {}); return {"deleted": to}
+    else: raise GameError("Невідома дія")
+    if not self_: kv_set(pkey(to), p)
+    return r
+
+def action(name, b, user):
+    u = load_player(user); res = {}; st = u["st"]
+    u["user"] = (kv_get("accounts") or {}).get(user, {}).get("name", user)
+    u["_sold"] = u.pop("sold_new", []); u["_notes"] = u.pop("note_new", [])   # що купили в тебе на маркеті, поки тебе не було — покажемо один раз
     def stat(k, n=1): st[k] = st.get(k, 0) + n
     def pay(n):
         if u["bal"] < n: raise GameError("Не вистачає зірок")
@@ -914,6 +1222,31 @@ def action(name, b):
             else: keep.append(x)
         if not n: raise GameError("Немає ID такої рідкості")
         u["ids"] = keep; u["bal"] += got; res = {"n": n, "got": got}
+    elif name == "id_merge":   # злиття: 3 ID → 1 новий, тим кращий, чим дорожчі були три
+        us = list(dict.fromkeys(b.get("ids") or []))
+        xs = [x for x in u["ids"] if x["u"] in us and not x.get("packed")]
+        if len(us) != 3 or len(xs) != 3: raise GameError("Обери рівно 3 розпаковані ID")
+        V = sum(id_value(x) for x in xs)
+        kind = "legend" if V >= 45000 else "gift" if V >= 20000 else random.choice(["mirror", "letters", "digits"]) if V >= 7000 else "basic"
+        cands = [mk_idcode_kind(kind)[0] for _ in range(3 if V >= 7000 else 2)]
+        best = max((fill_id({"u": secrets.token_hex(5)}, c) for c in cands), key=lambda x: x["v"])
+        for x in xs: u["ids"].remove(x)
+        u["ids"].append(best); stat("id_merge"); res = {"id": best, "kind": kind, "spent": V}
+    elif name == "id_reroll":   # перекрутити один символ ID
+        x = next((i for i in u["ids"] if i["u"] == b.get("id")), None)
+        if not x or x.get("packed"): raise GameError("Цього ID вже немає")
+        i = int(b.get("i", -1)); code = list(x.get("code", ""))
+        if not 0 <= i < len(code) or len(code) != 3: raise GameError("Такого символу немає")
+        pay(ID_REROLL)
+        L, D = "ABCDEFGHIJKLMNOPQRSTUVWXYZ", "0123456789"
+        digits = sum(ch.isdigit() for k, ch in enumerate(code) if k != i)
+        pool = D if digits == 2 else L if digits == 0 else L + D
+        gs = list(x.get("gs") or []); gi = sum(1 for k in range(i) if code[k] == "◇")
+        if code[i] == "◇": gs.pop(gi)
+        if random.random() < .02: code[i] = "◇"; gs.insert(gi, random.choice([g["id"] for g in by_price()] or ["?"]))
+        else: code[i] = random.choice(pool)
+        x["code"] = "".join(code); x["gs"] = gs; x["t"] = id_tier(x["code"], gs); x["v"] = id_value(x); x["lab"] = id_score(x["code"], gs)[1]
+        stat("id_reroll"); res = {"id": x, "i": i}
     elif name in ("unpack_id", "sell_id", "set_id"):
         x = next((i for i in u["ids"] if i["u"] == b.get("id")), None)
         if not x: raise GameError("Цього ID вже немає")
@@ -928,15 +1261,17 @@ def action(name, b):
             old = {"u": secrets.token_hex(5), "packed": False, "code": u["pid"], "gs": u.get("pid_gs", []), "t": u.get("pid_t", 0)}
             old["v"] = id_value(old); old["lab"] = id_score(old["code"], old["gs"])[1]; u["ids"].append(old)
             u["pid"], u["pid_t"], u["pid_gs"] = x["code"], x["t"], x.get("gs", [])
-    elif name == "admin":   # адмін-панель: видати / забрати / встановити зірки
+    elif name == "admin":   # адмін-панель
         if not ADMIN_CODE: raise GameError("Код адміна не задано (змінна ADMIN_CODE на Railway)")
         if not hmac.compare_digest(str(b.get("code", "")), ADMIN_CODE): raise GameError("Невірний код адміна")
-        if op_check := b.get("op") == "check": return {"state": public(u), "result": {"ok": True, "bal": u["bal"]}}
-        n = int(b.get("n", 0)); op = b.get("op", "give")
-        if abs(n) > 10**12: raise GameError("Забагато")
-        if op == "set": u["bal"] = max(0, n)
-        else: u["bal"] = max(0, u["bal"] + n)
-        res = {"bal": u["bal"]}
+        op = b.get("op", "give")
+        if op == "check": return {"state": public(u), "result": {"ok": True, "bal": u["bal"], "me": user}}
+        res = admin_op(op, b, user, u)
+    elif name == "animtest":   # адмін: перевірити, що кожна анімація завантажується
+        if not hmac.compare_digest(str(b.get("code", "")), ADMIN_CODE or "\0"): raise GameError("Невірний код адміна")
+        if b.get("start") and not ATEST["running"]:
+            threading.Thread(target=anim_test, daemon=True).start(); time.sleep(.2)
+        res = {k: ATEST[k] for k in ("running", "done", "total", "ok", "bad", "fixed")} | {"fails": ATEST["fails"][:60]}
     elif name == "craft":   # 5 подарунків → 1 новий
         us = list(dict.fromkeys(b.get("items") or []))
         if len(us) != 5: raise GameError("Для крафту потрібно рівно 5 подарунків")
@@ -974,6 +1309,12 @@ def action(name, b):
         res["item"] = items[0]; res["n"] = n
     elif name == "sell":
         it = find(b.get("item")); u["inv"].remove(it); u["bal"] += int(value(it) * SELL_RATE)
+    elif name == "sell_many":   # продати кілька вибраних подарунків за раз
+        us = set(b.get("items") or [])
+        xs = [x for x in u["inv"] if x["u"] in us]
+        if not xs: raise GameError("Нічого не вибрано")
+        got = sum(int(value(x) * SELL_RATE) for x in xs)
+        u["inv"] = [x for x in u["inv"] if x["u"] not in us]; u["bal"] += got; res = {"n": len(xs), "got": got}
     elif name == "improve":
         it = find(b.get("item"))
         if it.get("c"): raise GameError("Подарунок уже колекційний")
@@ -1003,7 +1344,7 @@ def action(name, b):
         else:
             it = new_item(res["g"], mk_coll(res["g"]) if res.get("coll") else None); u["inv"].append(it); res["item"] = it
     elif name == "target":
-        # Ціль: спроба вибити конкретну модель. Шанс = природний ×2 (макс. 5%). Не вийшло — подарунок згорає (з утішним призом).
+        # Ціль: спроба вибити конкретну модель. Шанс = природний ×5. Не вийшло — подарунок згорає (з утішним призом).
         it = find(b.get("item")); g = GIFTS.get(it["g"])
         if it.get("c"): raise GameError("Подарунок уже колекційний")
         if not g or g.get("basic") or not g["ok"]: raise GameError("Цей подарунок не можна покращити")
@@ -1022,6 +1363,51 @@ def action(name, b):
             elif cb["kind"] == "gift":
                 ci = new_item(cb["g"], mk_coll(cb["g"]) if cb.get("coll") else None); u["inv"].append(ci); cb["item"] = ci
             res["cons"] = cb
+    elif name == "ask_stars":   # попросити зірки в адміна (прийде в Telegram-бот адміну)
+        n = int(b.get("n", 0))
+        if n not in REQ_AMOUNTS: raise GameError("Можна попросити лише " + ", ".join(fmtn(x) for x in REQ_AMOUNTS) + " ⭐")
+        if u.get("req_pending"): raise GameError("Ти вже чекаєш відповіді адміна")
+        if time.time() - u.get("req_last", 0) < REQ_COOLDOWN: raise GameError(f"Новий запит можна через {int((REQ_COOLDOWN - time.time() + u.get('req_last', 0)) // 60) + 1} хв")
+        msg = str(b.get("msg") or "").strip()[:100]
+        r = {"id": secrets.token_hex(4), "user": user, "name": u.get("user") or user, "n": n, "msg": msg, "t": int(time.time()), "status": "wait", "bal": u["bal"]}
+        reqs = kv_get("reqs") or []; reqs.insert(0, r); kv_set("reqs", reqs[:300])
+        u["req_pending"] = {"id": r["id"], "n": n}; u["req_last"] = time.time()
+        threading.Thread(target=tg_notify_req, args=(r,), daemon=True).start()
+        res = {"req": r}
+    elif name == "market":   # маркетплейс гравців
+        m = kv_get("market") or {"lots": []}
+        res = {"lots": [x for x in m["lots"] if x["it"]["g"] in ALL], "me": user, "fee": MARKET_FEE}
+    elif name == "mk_list":
+        it = find(b.get("item")); price = int(b.get("price", 0))
+        if not 1 <= price <= 10**10: raise GameError("Ціна: від 1 до 10 000 000 000 ⭐")
+        m = kv_get("market") or {"lots": []}
+        if sum(1 for x in m["lots"] if x["seller"] == user) >= MARKET_MAX: raise GameError(f"Не більше {MARKET_MAX} лотів одночасно")
+        u["inv"].remove(it)
+        lot = {"id": secrets.token_hex(5), "seller": user, "sname": u.get("user") or user, "it": it, "price": price, "t": int(time.time())}
+        m["lots"].insert(0, lot); kv_set("market", m); stat("mk_list"); res = {"lot": lot}
+    elif name in ("mk_cancel", "mk_buy"):
+        m = kv_get("market") or {"lots": []}; lot = next((x for x in m["lots"] if x["id"] == b.get("id")), None)
+        if not lot: raise GameError("Цього лота вже немає")
+        if name == "mk_cancel":
+            if lot["seller"] != user: raise GameError("Це не твій лот")
+            m["lots"].remove(lot); u["inv"].append(lot["it"]); kv_set("market", m); res = {"item": lot["it"]}
+        else:
+            if lot["seller"] == user: raise GameError("Це твій лот — зніми його, якщо хочеш забрати")
+            pay(lot["price"]); m["lots"].remove(lot); kv_set("market", m)
+            it = dict(lot["it"]); it["u"] = secrets.token_hex(6); u["inv"].append(it); stat("mk_buy")
+            sp = load_player(lot["seller"]); got = int(lot["price"] * (1 - MARKET_FEE)); sp["bal"] += got
+            sp.setdefault("sold_new", []).append({"g": it["g"], "c": it.get("c"), "price": lot["price"], "got": got, "by": u.get("user") or user})
+            sp["sold_new"] = sp["sold_new"][-20:]; kv_set(pkey(lot["seller"]), sp)
+            res = {"item": it}
+    elif name == "auction":
+        a = auction_lots()
+        res = {"lots": [x for x in a["lots"] if x["g"] in ALL], "next": int((a["day"] + 1) * 86400 - time.time())}
+    elif name == "auc_buy":
+        a = auction_lots(); lot = next((x for x in a["lots"] if x["id"] == b.get("id")), None)
+        if not lot: raise GameError("Цей лот уже купили")
+        pay(lot["price"]); a["lots"].remove(lot); a["bought"] = a.get("bought", 0) + 1; kv_set("auction", a)
+        it = new_item(lot["g"], finish_coll(lot["g"], lot["c"])); u["inv"].append(it); stat("auc")
+        res = {"item": it}
     elif name == "upgrade":
         it, t = find(b.get("item")), GIFTS.get(b.get("tgt"))
         if not t or t["price"] <= value(it): raise GameError("Неможливий апгрейд")
@@ -1038,36 +1424,80 @@ def action(name, b):
             res["cons"] = cb
     else:
         raise GameError("Невідома дія")
-    kv_set("player", u)
+    sold = u.pop("_sold", []); notes = u.pop("_notes", [])
+    kv_set(pkey(user), u); u["_sold"] = sold; u["_notes"] = notes
     return {"state": public(u), "result": res}
 
-def meta():
+def meta(user=""):
     with LOCK:
         gifts = [{"id": g["id"], "name": g["name"], "price": g["price"], "limited": g["limited"], "ok": g["ok"],
                   "models": g["models"], "pats": g["pats"]} for g in by_price()]
         names = {gid: g["name"] for gid, g in ALL.items()}
-        inv = {x["g"] for x in (kv_get("player") or {}).get("inv", [])}
+        inv = {x["g"] for x in (kv_get(pkey(user)) or {}).get("inv", [])}
         extra = [{"id": gid, "name": ALL[gid]["name"], "price": ALL[gid]["price"], "limited": False, "ok": [],
                   "models": ALL[gid]["models"], "pats": ALL[gid]["pats"]} for gid in inv if gid in ALL and gid not in GIFTS]
-        return {"gifts": gifts, "extra": extra, "names": names, "cases": CASES, "backdrops": BACKDROPS, "mystery": MYSTERY, "wheel": WHEEL_SEG, "gwheels": GWHEELS, "id_packs": ID_PACKS,
+        return {"gifts": gifts, "extra": extra, "names": names, "cases": CASES, "backdrops": BACKDROPS, "mystery": MYSTERY, "wheel": WHEEL_SEG, "gwheels": GWHEELS, "id_packs": ID_PACKS, "id_reroll": ID_REROLL, "req_amounts": REQ_AMOUNTS,
                 "sell": SELL_RATE, "id_price": ID_PRICE, "id_tiers": ID_TIERS, "edge": UP_EDGE, "max": UP_MAX, "improve": IMPROVE_RATE,
                 "check": {"done": CHECK["done"], "total": CHECK["total"], "running": CHECK["running"]}}
 
-# ---------------- Вхід за паролем ----------------
-def token():
-    return hmac.new(SECRET.encode(), ("ok:" + PASSWORD).encode(), hashlib.sha256).hexdigest()
+# ---------------- Акаунти ----------------
+# Кожен гравець має свій акаунт (логін + пароль) і свій прогрес у базі під ключем player:<логін>.
+# Сесія — підписаний cookie "sid=<логін>.<підпис>", тож на сервері нічого не треба зберігати.
+USER_RE = re.compile(r"[A-Za-z0-9_Ѐ-ӿ]{3,16}")
+
+def _sig(user): return hmac.new(SECRET.encode(), ("u:" + user).encode(), hashlib.sha256).hexdigest()[:32]
+
+def _phash(pw, salt): return hashlib.pbkdf2_hmac("sha256", pw.encode(), bytes.fromhex(salt), 120_000).hex()
 
 def authed(h):
-    if not PASSWORD: return True
-    m = re.search(r"(?:^|;\s*)sk=([0-9a-f]{64})", h.headers.get("Cookie", ""))
-    return bool(m) and hmac.compare_digest(m[1], token())
+    """Повертає логін (у нижньому регістрі) або None."""
+    m = re.search(r"(?:^|;\s*)sid=([^;\s]+)", h.headers.get("Cookie", ""))
+    if not m: return None
+    from urllib.parse import unquote
+    v = unquote(m[1]); user, _, sig = v.rpartition(".")
+    if not user or not hmac.compare_digest(sig, _sig(user)): return None
+    return user if user in (kv_get("accounts") or {}) else None
+
+def cookie(user):
+    return f"sid={quote(user + '.' + _sig(user), safe='')}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Lax"
+
+def register(name, pw):
+    name = name.strip()
+    if not USER_RE.fullmatch(name): raise GameError("Логін: 3–16 символів (літери, цифри, _)")
+    if len(pw) < 4: raise GameError("Пароль: щонайменше 4 символи")
+    user = name.lower(); acc = kv_get("accounts") or {}
+    if user in acc: raise GameError("Такий логін уже зайнятий")
+    salt = secrets.token_hex(16)
+    acc[user] = {"name": name, "salt": salt, "hash": _phash(pw, salt), "created": int(time.time())}
+    kv_set("accounts", acc)
+    old = kv_get("player")          # перший акаунт забирає прогрес, який був до появи акаунтів
+    if old and not kv_get("legacy_taken"):
+        kv_set(pkey(user), old); kv_set("legacy_taken", user)
+    u = load_player(user); u["user"] = name
+    if u.get("nick") in (None, "", "Гравець"): u["nick"] = name
+    kv_set(pkey(user), u)
+    return user
+
+def login(name, pw):
+    user = name.strip().lower(); a = (kv_get("accounts") or {}).get(user)
+    if not a or not hmac.compare_digest(a["hash"], _phash(pw, a["salt"])):
+        time.sleep(.8); raise GameError("Неправильний логін або пароль")
+    return user
 
 LOGIN = """<!doctype html><html lang="uk"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Вхід · GiftBox</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0c1230;font:16px system-ui,sans-serif;color:#fff}
-form{background:#161f4a;padding:28px;border-radius:20px;width:min(340px,90vw);text-align:center}h1{font-size:22px;margin:0 0 16px}
-input{width:100%;box-sizing:border-box;padding:12px 14px;border-radius:12px;border:1px solid #2c3874;background:#0c1230;color:#fff;font-size:16px}
-button{margin-top:12px;width:100%;padding:12px;border:0;border-radius:12px;background:#ffc83d;color:#2a1d00;font-weight:700;font-size:16px;cursor:pointer}p{color:#ff8b8b;margin:10px 0 0}</style></head>
-<body><form method="post" action="/login"><h1>🎁 GiftBox</h1><input type="password" name="p" placeholder="Пароль" autofocus required><button>Увійти</button>%ERR%</form></body></html>"""
+<title>Вхід · GiftBox</title><style>*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;background:radial-gradient(120% 80% at 50% 0%,#24306e,#0b1028 70%);font:16px system-ui,sans-serif;color:#fff;padding:16px}
+.c{background:rgba(22,31,74,.9);padding:26px;border-radius:24px;width:min(360px,100%);text-align:center;box-shadow:0 20px 60px rgba(0,0,0,.5)}h1{font-size:26px;margin:0 0 4px}.s{color:#9aa6d8;font-size:14px;margin:0 0 18px}
+.tb{display:flex;background:#0c1230;border-radius:12px;padding:4px;margin-bottom:14px}.tb a{flex:1;padding:9px;border-radius:9px;color:#9aa6d8;text-decoration:none;font-weight:700;font-size:15px}.tb a.on{background:#2c3874;color:#fff}
+input{width:100%;padding:13px 14px;border-radius:12px;border:1px solid #2c3874;background:#0c1230;color:#fff;font-size:16px;margin-bottom:10px}
+button{width:100%;padding:13px;border:0;border-radius:12px;background:linear-gradient(180deg,#ffd75e,#ffb800);color:#2a1d00;font-weight:800;font-size:16px;cursor:pointer}p.e{color:#ff8b8b;margin:10px 0 0}</style></head>
+<body><div class="c"><h1>🎁 GiftBox</h1><p class="s">%SUB%</p><div class="tb"><a href="/login" class="%L%">Вхід</a><a href="/login?new=1" class="%R%">Новий акаунт</a></div>
+<form method="post" action="/login"><input type="hidden" name="m" value="%M%"><input name="u" placeholder="Логін" autocomplete="username" required minlength="3" maxlength="16" value="%U%"><input type="password" name="p" placeholder="Пароль" autocomplete="%AC%" required minlength="4"><button>%BTN%</button>%ERR%</form></div></body></html>"""
+
+def login_page(new=False, err="", u=""):
+    from html import escape
+    return (LOGIN.replace("%SUB%", "Створи акаунт — у кожного свій прогрес" if new else "Увійди у свій акаунт").replace("%L%", "" if new else "on").replace("%R%", "on" if new else "")
+            .replace("%M%", "new" if new else "in").replace("%BTN%", "Створити акаунт" if new else "Увійти").replace("%AC%", "new-password" if new else "current-password")
+            .replace("%U%", escape(u)).replace("%ERR%", f'<p class="e">{escape(err)}</p>' if err else ""))
 
 # ---------------- Веб-сервер ----------------
 class H(BaseHTTPRequestHandler):
@@ -1089,12 +1519,14 @@ class H(BaseHTTPRequestHandler):
 
     def do_GET(self):
         p = self.path.split("?")[0]
-        if p == "/login": return self.send(200, LOGIN.replace("%ERR%", ""), "text/html")
+        if p == "/login": return self.send(200, login_page("new=1" in self.path), "text/html")
         if p == "/health": return self.send(200, {"ok": True})
-        if not authed(self):
-            return self.send(302, "", "text/plain", extra={"Location": "/login"})
+        if p == "/logout": return self.send(302, "", "text/plain", extra={"Location": "/login", "Set-Cookie": "sid=; Path=/; Max-Age=0"})
+        user = authed(self)
+        if not user:
+            return self.send(302, "", "text/plain", extra={"Location": "/login" + ("" if kv_get("accounts") else "?new=1")})
         if p in ("/", "/index.html"): return self.send(200, PAGE, "text/html")
-        if p == "/meta.json": return self.send(200, meta())
+        if p == "/meta.json": return self.send(200, meta(user))
         m = re.fullmatch(r"/f/(oj|op)/([a-z0-9]{1,60})\.(json|png)", p) or re.fullmatch(r"/f/(mj|mp|pp)/([a-z0-9]{1,60})/(\d{1,4})\.(json|png)", p)
         if m:
             kind, gid = m[1], m[2]
@@ -1109,24 +1541,28 @@ class H(BaseHTTPRequestHandler):
         n = int(self.headers.get("Content-Length", 0) or 0)
         raw = self.rfile.read(n) if n else b""
         if self.path == "/login":
-            pw = (parse_qs(raw.decode(errors="ignore")).get("p") or [""])[0]
-            if PASSWORD and hmac.compare_digest(pw, PASSWORD):
-                return self.send(302, "", "text/plain", extra={"Location": "/", "Set-Cookie": f"sk={token()}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Lax"})
-            time.sleep(1)
-            return self.send(200, LOGIN.replace("%ERR%", "<p>Неправильний пароль</p>"), "text/html")
-        if not authed(self): return self.send(401, {"error": "Увійди знову"})
+            q = parse_qs(raw.decode(errors="ignore")); g = lambda k: (q.get(k) or [""])[0]
+            new = g("m") == "new"
+            try:
+                with LOCK: user = register(g("u"), g("p")) if new else login(g("u"), g("p"))
+            except GameError as e:
+                return self.send(200, login_page(new, str(e), g("u")), "text/html")
+            return self.send(302, "", "text/plain", extra={"Location": "/", "Set-Cookie": cookie(user)})
+        user = authed(self)
+        if not user: return self.send(401, {"error": "Увійди знову"})
         m = re.fullmatch(r"/api/(\w+)", self.path)
         try: body = json.loads(raw or b"{}")
         except Exception: body = {}
         if not m: return self.send(404, {"error": "not found"})
         try:
-            with LOCK: return self.send(200, action(m[1], body))
+            with LOCK: return self.send(200, action(m[1], body, user))
         except GameError as e:
             return self.send(200, {"error": str(e)})
 
 def main():
     load_catalog(); load_basic(); MCOL.update(kv_get("mcol") or {}); refresh_ready()
     threading.Thread(target=checker, daemon=True).start()
+    threading.Thread(target=bot_loop, daemon=True).start()
     srv = ThreadingHTTPServer(("0.0.0.0", PORT), H)
     print(f"\n✅ Гра працює: http://localhost:{PORT}" + ("" if ADMIN_CODE else "   (ADMIN_CODE не задано — адмін-панель вимкнена)"))
     print("   Перший запуск: гра перевіряє подарунки кілька хвилин, вони з'являтимуться поступово.\n")
