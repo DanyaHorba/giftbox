@@ -808,190 +808,184 @@ def _id_tokens(c, gs=None):
         else: toks.append(ch); pseudo += ch
     return toks, pseudo
 
-def id_score(c, gs=None):
-    """Наскільки гарний ID → (множник цінності, опис). Стікери-подарунки в ID роблять його дуже дорогим."""
-    if len(c) != 3: return 1.0, ""
-    toks, c = _id_tokens(c, gs)
-    st = [t for t in toks if t in ID_STICKERS or t.startswith("g:")]
-    sk, sl = 1.0, ""
-    if st:
-        if len(st) == 3: sk, sl = (1000.0, "3 однакові стікери") if len(set(st)) == 1 else (250.0, "3 стікери")
-        elif len(st) == 2: sk, sl = (100.0, "2 однакові стікери") if st[0] == st[1] else (50.0, "2 стікери")
-        else: sk, sl = 15.0, "Стікер"
-    if len(st) == 3: return sk, sl
-    k, lab = _id_pattern(c)
-    if st: return round(k * sk, 2), (lab + " + " if lab else "") + sl
-    return k, lab
+# Цінність ID — у зірках (value = ID_PRICE × k). Гарні ID коштують дуже дорого,
+# а ID з подарунками — мільйони (залежить від ціни подарунка; колекційні — ще дорожче).
+ID_PAT = [  # (умова, зірок, назва) — береться найдорожча
+    ("777", 3_000_000, "Легенда 777"), ("myth", 1_000_000, "Легенда"),
+    ("tripleD", 300_000, "3 однакові цифри"), ("tripleL", 200_000, "3 однакові літери"),
+    ("small", 120_000, "Номер до 10"), ("seq", 80_000, "Послідовність"), ("word", 60_000, "Слово"),
+    ("num100", 25_000, "Номер до 100"), ("mirrorP", 12_000, "Дзеркальний"), ("mirror", 8_000, "Дзеркальний"),
+    ("pair", 3_000, "Пара"), ("digits", 2_500, "Тільки цифри"), ("letters", 2_000, "Тільки літери"),
+]
+ID_GIFT_BASE = {(1, 1): 2_000_000, (2, 2): 2_500_000, (2, 1): 3_000_000, (3, 3): 4_000_000, (3, 1): 5_000_000}  # (скільки подарунків, скільки різних)
+ID_COLL_P = 0.2      # подарунок у ID: друге коло з 5 однакових, 1 з них покращений → 20%
 
 def _id_pattern(c):
-    best, lab = 1.0, ""
-    def cand(k, n):
+    """→ (зірок, назва) за візерунком символів."""
+    best, lab = 500, ""
+    def cand(v, n):
         nonlocal best, lab
-        if k > best: best, lab = k, n
-    if c in ID_MYTH: cand(100, "Легенда")
-    if c[0] == c[1] == c[2]: cand(40 if c.isdigit() else 30, "3 однакові")
-    if _seq(c): cand(15, "Послідовність")
-    if c.isdigit() and int(c) <= 10: cand(20, "Номер до 10")
-    elif c.isdigit() and int(c) <= 100: cand(6, "Номер до 100")
-    if c in CODE_WORDS: cand(12, "Слово")
-    if c[0] == c[2] and c[0] != c[1]: cand(4 * (1.5 if c.isdigit() or c.isalpha() else 1), "Дзеркальний")
-    if c.isdigit(): cand(3, "Тільки цифри")
-    if c.isalpha(): cand(2.5, "Тільки літери")
-    if len(set(c)) == 2 and c[0] != c[2]: cand(1.8, "Пара")
-    return float(best), lab
+        if v > best: best, lab = v, n
+    P = dict((k, (v, n)) for k, v, n in ID_PAT)
+    if c == "777": cand(*P["777"])
+    if c in ID_MYTH: cand(*P["myth"])
+    if c[0] == c[1] == c[2]: cand(*P["tripleD" if c.isdigit() else "tripleL"])
+    if _seq(c): cand(*P["seq"])
+    if c.isdigit() and int(c) <= 10: cand(*P["small"])
+    elif c.isdigit() and int(c) <= 100: cand(*P["num100"])
+    if c in CODE_WORDS: cand(*P["word"])
+    if c[0] == c[2] and c[0] != c[1]: cand(*P["mirrorP" if c.isdigit() or c.isalpha() else "mirror"])
+    if len(set(c)) == 2 and c[0] != c[2]: cand(*P["pair"])
+    if c.isdigit(): cand(*P["digits"])
+    if c.isalpha(): cand(*P["letters"])
+    return best, lab
 
-def id_tier(c, gs=None):
-    k, _ = id_score(c, gs)
-    return 4 if k >= 50 else 3 if k >= 12 else 2 if k >= 4 else 1 if k >= 1.8 else 0
+def _gift_factor(g):
+    pr = ALL[g]["price"] if g in ALL else 20_000
+    return max(0.6, min(4.0, (pr / 20_000) ** 0.5))
 
-def mk_idcode(sm=1.0):
-    """Випадковий ID з трьох символів. Частіше випадають «гарні» візерунки, а не каша з літер і цифр."""
+def id_score(c, gs=None, gc=None):
+    """Наскільки гарний ID → (множник k від ID_PRICE, опис)."""
+    if not c or len(c) > 3: return 1.0, ""
+    toks, pc = _id_tokens(c, gs)
+    st = [t for t in toks if t in ID_STICKERS or t.startswith("g:")]
+    if not st:
+        if len(c) == 1: return 3000.0, "1 символ"
+        if len(c) == 2: return (1200.0, "2 однакові символи") if c[0] == c[1] else (800.0, "2 символи")
+        v, lab = _id_pattern(c); return round(v / ID_PRICE, 2), lab
+    n, diff = len(st), len(set(st))
+    base = ID_GIFT_BASE.get((n, 1 if diff == 1 and n > 1 else n), 2_000_000)
+    gl = [t[2:] for t in st if t.startswith("g:")] or ["?"]
+    f = sum(_gift_factor(g) for g in gl) / len(gl)
+    ncoll = sum(1 for x in (gc or []) if x)
+    v = base * f * (1 + 4 * ncoll / n)
+    rest = [t for t in toks if t not in st]
+    if len(rest) == 2 and rest[0] == rest[1]: v *= 1.3
+    if len(c) < 3: v *= 1.5      # короткий ID з подарунком — ще рідкісніший
+    lab = (f"{n} однакові подарунки" if diff == 1 and n > 1 else f"{n} подарунки" if n > 1 else "Подарунок")
+    if ncoll: lab += f" · колекційних {ncoll}"
+    return round(v / ID_PRICE, 2), lab
+
+def id_tier(c, gs=None, gc=None):
+    k, _ = id_score(c, gs, gc)
+    return 4 if k >= 2000 else 3 if k >= 200 else 2 if k >= 40 else 1 if k >= 6 else 0
+
+# Звідки береться ID: категорії з базовими шансами. Паки нічого не гарантують — лише множать шанси.
+ID_CATS = [("myth", .0003), ("triple", .0015), ("seq", .003), ("small", .003), ("word", .006), ("num100", .012),
+           ("mirror", .04), ("pair", .08), ("digits", .2), ("letters", .25)]
+ID_GIFT_P = .00015     # шанс подарунка на кожен символ
+
+def _cat_code(cat):
     L, D = "ABCDEFGHIJKLMNOPQRSTUVWXYZ", "0123456789"
-    r = random.random()
-    if r < .003: c = random.choice(ID_MYTH)
-    elif r < .018: c = random.choice(L + D) * 3
-    elif r < .038:
-        src = random.choice([L, D]); i = random.randrange(len(src) - 2); c = src[i:i + 3]
-        if random.random() < .5: c = c[::-1]
-    elif r < .055: c = "%03d" % random.randint(0, 10)
-    elif r < .085: c = random.choice(sorted(CODE_WORDS))
-    elif r < .10: c = "%03d" % random.randint(11, 100)
-    elif r < .18: a, b2 = random.choice(L + D), random.choice(L + D); c = a + b2 + a
-    elif r < .40: c = "".join(random.choices(D, k=3))
-    elif r < .70: c = "".join(random.choices(L, k=3))
-    else: c = "".join(random.choices(L + D, k=3))
-    r2 = random.random()
-    if r2 < .0005 * sm: c = "◇◆◆"                                         # три однакові стікери-подарунки
-    elif r2 < .0015 * sm: c = "◇◇◇"                                        # три різні
-    else: c = "".join("◇" if random.random() < .01 * sm else ch for ch in c)
-    return c, 0
+    if cat == "myth": return random.choice(ID_MYTH)
+    if cat == "triple": return random.choice(L + D) * 3
+    if cat == "seq":
+        m = random.choice([L, D]); i = random.randrange(len(m) - 2); c = m[i:i + 3]
+        return c[::-1] if random.random() < .5 else c
+    if cat == "small": return "%03d" % random.randint(0, 10)
+    if cat == "word": return random.choice(sorted(CODE_WORDS))
+    if cat == "num100": return "%03d" % random.randint(11, 100)
+    if cat == "mirror":
+        a = random.choice(L + D); b2 = random.choice(L + D)
+        while b2 == a: b2 = random.choice(L + D)
+        return a + b2 + a
+    if cat == "pair":
+        a = random.choice(L + D); b2 = random.choice(L + D)
+        while b2 == a: b2 = random.choice(L + D)
+        return random.choice([a + a + b2, b2 + a + a])
+    if cat == "digits": return random.choice("123456789") + "".join(random.choices(D, k=2))   # малі номери — лише в «small/num100»
+    if cat == "letters": return "".join(random.choices(L, k=3))
+    return "".join(random.choices(L + D, k=3))
 
-ID_REROLL = 1500   # ціна перекруту одного символу ID
-ID_PACKS = [  # паки для ID
-    {"k": "basic",  "name": "Звичайний",  "price": 3500, "color": "#8e9bb5", "desc": "Будь-який ID"},
-    {"k": "letters","name": "Буквений",   "price": 6500, "color": "#b26bff", "desc": "Переважно літери · часто слова й однакові літери"},
-    {"k": "sticker","name": "Стікерний",  "price": 5000, "color": "#ff8a1f", "desc": "Шанс на стікер ×3"},
-    {"k": "digits", "name": "Цифровий",   "price": 7500, "color": "#26d0c9", "desc": "Переважно цифри · часто 777, 000 і малі номери"},
-    {"k": "mirror", "name": "Дзеркальний","price": 4500, "color": "#4fc3f7", "desc": "Завжди дзеркальний (A1A) · шанс на три однакові"},
-    {"k": "gift",   "name": "Подарунковий","price": 14500,"color": "#ff4f9a", "desc": "Завжди є анімований подарунок у ID · шанс на 2–3"},
-    {"k": "legend", "name": "Легендарний","price": 17000, "color": "#ffc531", "desc": "Тільки круті: 3 однакові, послідовності, слова, 777"},
-    {"k": "lucky",  "name": "Щасливий",   "price": 0, "color": "#34c759", "desc": "Найкращий з 4 випадкових ID"},
-    {"k": "seq",    "name": "Сходинки",   "price": 0, "color": "#5b8cff", "desc": "Завжди послідовність: 123, ABC, 987 · шанс на 777"},
-    {"k": "word",   "name": "Словесний",  "price": 0, "color": "#ff8a65", "desc": "Завжди слово: TOP, GOD, CAT, NFT…"},
-    {"k": "zero",   "name": "Нульовий",   "price": 0, "color": "#90a4ae", "desc": "Номери 000–099 · шанс на 000, 001, 007"},
-    {"k": "twin",   "name": "Близнюки",   "price": 0, "color": "#ab47bc", "desc": "Два однакові символи · 12% — три однакові"},
-    {"k": "triple", "name": "Трійка",     "price": 0, "color": "#ff3b6b", "desc": "Завжди 3 однакові: 555, KKK · шанс на 777/000"},
-    {"k": "giftx3", "name": "Колекціонер","price": 0, "color": "#e040fb", "desc": "2–3 подарунки в ID · 2% — три однакові"},
+def mk_idcode(sm=1.0, boost=None):
+    """Випадковий ID з трьох символів. boost = {категорія: множник шансу, "gift": множник шансу подарунка}."""
+    boost = boost or {}
+    ws = [(c, p * boost.get(c, 1)) for c, p in ID_CATS]
+    tot = sum(w for _, w in ws); mix = max(0.05, 1 - tot)
+    cat = random.choices([c for c, _ in ws] + ["mix"], weights=[w for _, w in ws] + [mix])[0]
+    c = _cat_code(cat)
+    gp = ID_GIFT_P * sm * boost.get("gift", 1)
+    out = []
+    for ch in c:
+        if random.random() < gp:
+            out.append("◆" if out and out[-1] in "◇◆" and random.random() < .35 else "◇")
+        else: out.append(ch)
+    return "".join(out), 0
+
+ID_REROLL = 3000   # ціна перекруту одного символу ID
+ID_PACKS = [  # паки для ID: лише підвищені шанси, нічого не гарантовано. Ціна рахується сама (чесна цінність +15%)
+    {"k": "basic",  "name": "Звичайний",   "color": "#8e9bb5", "b": {},                                   "desc": "Звичайні шанси"},
+    {"k": "letters","name": "Буквений",    "color": "#b26bff", "b": {"letters": 2, "word": 3},            "desc": "×2 на літери · ×3 на слова"},
+    {"k": "digits", "name": "Цифровий",    "color": "#26d0c9", "b": {"digits": 2, "small": 3, "num100": 3},"desc": "×2 на цифри · ×3 на малі номери"},
+    {"k": "mirror", "name": "Дзеркальний", "color": "#4fc3f7", "b": {"mirror": 3},                        "desc": "×3 на дзеркальні (A1A)"},
+    {"k": "twin",   "name": "Близнюки",    "color": "#ab47bc", "b": {"pair": 3, "triple": 2},             "desc": "×3 на пари · ×2 на 3 однакові"},
+    {"k": "seq",    "name": "Сходинки",    "color": "#5b8cff", "b": {"seq": 3},                           "desc": "×3 на послідовності (123, ABC)"},
+    {"k": "word",   "name": "Словесний",   "color": "#ff8a65", "b": {"word": 3},                          "desc": "×3 на слова (TOP, GOD, CAT)"},
+    {"k": "zero",   "name": "Нульовий",    "color": "#90a4ae", "b": {"small": 3, "num100": 2},            "desc": "×3 на номери до 10 · ×2 до 100"},
+    {"k": "triple", "name": "Трійка",      "color": "#ff3b6b", "b": {"triple": 3},                        "desc": "×3 на 3 однакові (555, KKK)"},
+    {"k": "legend", "name": "Легендарний", "color": "#ffc531", "b": {"myth": 3, "triple": 2, "seq": 2, "word": 2}, "desc": "×3 на легенди (777, GOD) · ×2 на круті"},
+    {"k": "gift",   "name": "Подарунковий","color": "#ff4f9a", "b": {"gift": 2},                          "desc": "×2 на подарунок в ID"},
+    {"k": "giftx3", "name": "Колекціонер", "color": "#e040fb", "b": {"gift": 4},                          "desc": "×4 на подарунок в ID"},
 ]
+for _pk in ID_PACKS: _pk["price"] = 0
+
 def price_id_packs():
+    """Ціна паку = чесна очікувана цінність ID +15% (рахується з шансів, без випадковості)."""
+    rnd = random.Random(7); old = random.getstate(); random.seed(7)
+    ev_cat = {c: sum(_id_pattern(_cat_code(c))[0] for _ in range(400)) / 400 for c, _ in ID_CATS + [("mix", 0)]}
+    random.setstate(old)
     for pk in ID_PACKS:
-        if pk["price"]: continue
-        tot = 0
-        for _ in range(3000):
-            x = fill_id({"u": ""}, mk_idcode_kind(pk["k"])[0]); tot += x["v"]
-        pk["price"] = int(round(tot / 3000 * 1.15 / 500) * 500) or 500
+        bo = pk["b"]; ws = [(c, p * bo.get(c, 1)) for c, p in ID_CATS]; mix = max(0.05, 1 - sum(w for _, w in ws))
+        tot = sum(w for _, w in ws) + mix
+        ev = (sum(w * ev_cat[c] for c, w in ws) + mix * ev_cat["mix"]) / tot
+        gp = ID_GIFT_P * bo.get("gift", 1); pg = 1 - (1 - gp) ** 3
+        ev = ev * (1 - pg) + pg * ID_GIFT_BASE[(1, 1)] * (1 + 4 * ID_COLL_P)
+        pk["price"] = max(500, int(round(ev * 1.15 / 500) * 500))
 
 def mk_idcode_kind(kind="basic", pref=""):
-    L, D = "ABCDEFGHIJKLMNOPQRSTUVWXYZ", "0123456789"
-    if kind == "sticker":
-        return mk_idcode(3.0)
-    if kind == "lucky":
-        return max((mk_idcode() for _ in range(4)), key=lambda x: x[1])
-    if kind in ("digits", "letters"):
-        main, other = (D, L) if kind == "digits" else (L, D)
-        r = random.random()
-        if r < .02: c = random.choice([w for w in ID_MYTH if w.isdigit() == (kind == "digits")])
-        elif r < .10: c = random.choice(main) * 3
-        elif r < .17:
-            i = random.randrange(len(main) - 2); c = main[i:i + 3]
-            if random.random() < .5: c = c[::-1]
-        elif r < .30:
-            c = ("%03d" % random.randint(0, 100)) if kind == "digits" else random.choice(sorted(w for w in CODE_WORDS if w.isalpha()))
-        elif r < .50: a, b2 = random.choice(main), random.choice(main); c = a + b2 + a
-        else: c = "".join(random.choice(main) if random.random() < .85 else random.choice(other) for _ in range(3))
-        c = "".join("◇" if random.random() < .01 else ch for ch in c)
-        return c, 0
-    if kind == "mirror":
-        A = L + D
-        if random.random() < .08: c = random.choice(A) * 3
-        else:
-            a, b2 = random.choice(A), random.choice(A)
-            while b2 == a: b2 = random.choice(A)
-            c = a + b2 + a
-        c = "".join("◇" if random.random() < .01 else ch for ch in c)
-        return c, 0
-    if kind == "gift":
-        base = mk_idcode()[0].replace("◇", random.choice(L + D)).replace("◆", random.choice(L + D))
-        r = random.random(); n = 3 if r < .01 else 2 if r < .07 else 1
-        pos = random.sample(range(3), n); c = list(base)
-        for i in pos: c[i] = "◇"
-        if n >= 2 and random.random() < .3:   # однакові подарунки
-            for i in sorted(pos)[1:]: c[i] = "◆"
-        return "".join(c), 0
-    if kind == "seq":
-        if random.random() < .03: return random.choice(["777", "000", "111"]), 0
-        m = random.choice([L, D]); i = random.randrange(len(m) - 2); c = m[i:i + 3]
-        return (c[::-1] if random.random() < .5 else c), 0
-    if kind == "word":
-        if random.random() < .06: return random.choice([w for w in ID_MYTH if w.isalpha()]), 0
-        return random.choice(sorted(CODE_WORDS)), 0
-    if kind == "zero":
-        r = random.random()
-        if r < .04: return random.choice(["000", "001", "007"]), 0
-        return ("%03d" % random.randint(0, 10 if r < .3 else 99)), 0
-    if kind == "twin":
-        A = L + D; a = random.choice(A)
-        if random.random() < .12: return a * 3, 0
-        b2 = random.choice(A)
-        while b2 == a: b2 = random.choice(A)
-        return "".join(random.sample([a, a, b2], 3)), 0
-    if kind == "triple":
-        if random.random() < .05: return random.choice(["777", "000", "999", "111"]), 0
-        return random.choice(L + D) * 3, 0
-    if kind == "giftx3":
-        r = random.random()
-        if r < .02: return "◇◆◆", 0
-        n = 3 if r < .14 else 2
-        c = list(random.choice(L + D) * 3)
-        for i in random.sample(range(3), n): c[i] = "◇"
-        return "".join(c), 0
-    if kind == "legend":
-        r = random.random()
-        if r < .06: c = random.choice(ID_MYTH)
-        elif r < .40: c = random.choice(L + D) * 3
-        elif r < .70:
-            m = random.choice([L, D]); i = random.randrange(len(m) - 2); c = m[i:i + 3]
-            if random.random() < .5: c = c[::-1]
-        else: c = random.choice(sorted(CODE_WORDS))
-        c = "".join("◇" if random.random() < .015 else ch for ch in c)
-        return c, 0
-    if kind == "pick":
-        p = (pref or "").upper()[:1]
-        if not p or p not in L + D: p = random.choice(L + D)
-        r = random.random()
-        if r < .02: c = p * 3
-        elif r < .25: c = p + "".join(random.choices(D if p.isdigit() else L, k=2))
-        elif r < .45: c = p + random.choice([p + random.choice(L + D), random.choice(L + D) + p])
-        else: c = p + "".join(random.choices(L + D, k=2))
-        return c, id_tier(c)
-    return mk_idcode()
+    if kind == "lucky": return max((mk_idcode() for _ in range(3)), key=lambda x: id_score(x[0])[0])
+    pk = next((x for x in ID_PACKS if x["k"] == kind), None)
+    if kind == "sticker": return mk_idcode(boost={"gift": 3})
+    return mk_idcode(boost=pk["b"] if pk else {})
 
 WHEEL_SEG = [0, .5, 1.5, 0, 2, 0, .5, 3, 0, 1.5, 0, 5, 0, .5, 1.5, 0, 2, 0, 10, 50]
 WHEEL_P = {0: .47, .5: .20, 1.5: .15, 2: .10, 3: .04, 5: .028, 10: .01, 50: .002}
 
-def fill_id(x, code):
-    """Підставляє справжні подарунки замість ◇/◆ і рахує рідкість."""
-    gs = []; pool = [g["id"] for g in by_price()] or ["?"]
+def coll_mini(gid):
+    """Колекційна версія подарунка для ID (модель/фон/символ/номер)."""
+    c = mk_coll(gid) if gid in GIFTS and not GIFTS[gid].get("basic") else None
+    return c and {k: c[k] for k in ("m", "b", "s", "code", "k")}
+
+def fill_id(x, code, roll_coll=True):
+    """Підставляє справжні подарунки замість ◇/◆ і рахує рідкість.
+    Кожен подарунок: друге коло з 5 однакових, один із них покращений (20%) → колекційний."""
+    gs = []; gc = []; spins = []
+    pool = [g["id"] for g in by_price()] or ["?"]
     for ch in code:
         if ch == "◇": gs.append(random.choice(pool))
         elif ch == "◆": gs.append(gs[-1] if gs else random.choice(pool))
-    x["code"] = code.replace("◆", "◇"); x["gs"] = gs
-    x["t"] = id_tier(x["code"], gs); x["packed"] = False
-    x["v"] = id_value(x); x["lab"] = id_score(x["code"], gs)[1]
+        else: continue
+        cm = None; hit = -1
+        if roll_coll:
+            win = random.randrange(5)
+            if random.random() < ID_COLL_P: cm = coll_mini(gs[-1]); hit = win if cm else -1
+            spins.append({"win": win, "hit": hit})
+        gc.append(cm)
+    x["code"] = code.replace("◆", "◇"); x["gs"] = gs; x["gc"] = gc; x["packed"] = False
+    if spins: x["spins"] = spins
+    else: x.pop("spins", None)
+    return id_fix(x)
+
+def id_fix(x):
+    x["t"] = id_tier(x["code"], x.get("gs"), x.get("gc")); x["v"] = id_value(x); x["lab"] = id_score(x["code"], x.get("gs"), x.get("gc"))[1]
     return x
 
-def id_value(x):
-    return ID_PRICE if x.get("packed") else int(ID_PRICE * id_score(x.get("code", ""), x.get("gs"))[0])
+def id_value(x, ev=False):
+    if x.get("packed"): return ID_PRICE
+    k = id_score(x.get("code", ""), x.get("gs"), x.get("gc"))[0]
+    if ev and x.get("gs"):   # для ціни паку: очікувана цінність з урахуванням 20% колекційних
+        n = len(x["gs"]); k = k * (1 + 4 * ID_COLL_P)
+    return int(ID_PRICE * k)
 
 def new_item(gid, c=None):
     return {"u": secrets.token_hex(5), "g": gid, "c": c}
@@ -1022,7 +1016,9 @@ def fix_gs(u):
             else: mp.setdefault(g, random.choice(pool)); out.append(mp[g])
         return out
     for x in u.get("ids", []):
-        if x.get("gs") and any(g not in GIFTS for g in x["gs"]): x["gs"] = fx(x["gs"])
+        if x.get("gs") and any(g not in GIFTS for g in x["gs"]):
+            x["gc"] = [None if g not in GIFTS else c for g, c in zip(x["gs"], x.get("gc") or [None] * len(x["gs"]))]
+            x["gs"] = fx(x["gs"])
     if u.get("pid_gs") and any(g not in GIFTS for g in u["pid_gs"]): u["pid_gs"] = fx(u["pid_gs"])
 
 def load_player(user):
@@ -1031,16 +1027,15 @@ def load_player(user):
         AZ, D = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789", "0123456789"
         f = fill_id({}, mk_idcode()[0])
         u = {"bal": START_BALANCE, "inv": [], "last": 0, "nick": "Гравець", "since": int(time.time()), "st": {},
-             "pid": f["code"], "pid_t": f["t"], "pid_gs": f["gs"]}
+             "pid": f["code"], "pid_t": f["t"], "pid_gs": f["gs"], "pid_gc": f.get("gc", [])}
     u["inv"] = [x for x in u["inv"] if x.get("g") in ALL]
     refresh_values(u)
     u.setdefault("ids", []); u.setdefault("pid_t", 0)
-    for x in u["ids"]:          # переоцінка ID за новими правилами
-        if not x.get("packed") and len(x.get("code", "")) == 3: x["t"] = id_tier(x["code"], x.get("gs"))
-        x["v"] = id_value(x)
-        if not x.get("packed"): x["lab"] = id_score(x.get("code", ""), x.get("gs"))[1]
     fix_gs(u)
-    if len(u.get("pid", "")) == 3: u["pid_t"] = id_tier(u["pid"], u.get("pid_gs"))
+    for x in u["ids"]:          # переоцінка ID за новими правилами
+        x.pop("spins", None)
+        if not x.get("packed") and len(x.get("code", "")) == 3: id_fix(x)
+    if len(u.get("pid", "")) == 3: u["pid_t"] = id_tier(u["pid"], u.get("pid_gs"), u.get("pid_gc"))
     if not u.get("g15k"):  # одноразово: стартові 15 000 і для вже наявного гравця
         u["g15k"] = 1; u["bal"] = max(u["bal"], START_BALANCE); kv_set(pkey(user), u)
     return u
@@ -1048,7 +1043,7 @@ def load_player(user):
 def public(u):
     st = u.get("st", {}); lv, prog = level(st.get("spent", 0))
     return {"user": u.get("user", ""), "bal": u["bal"], "inv": u["inv"], "bonusIn": max(0, int(u["last"] + BONUS_EVERY - time.time())),
-            "pid": u["pid"], "pid_t": u.get("pid_t", 0), "pid_gs": u.get("pid_gs", []), "ids": u.get("ids", []), "nick": u["nick"], "st": st, "lv": lv, "prog": round(prog, 3), "since": u["since"],
+            "pid": u["pid"], "pid_t": u.get("pid_t", 0), "pid_gs": u.get("pid_gs", []), "pid_gc": u.get("pid_gc", []), "ids": u.get("ids", []), "nick": u["nick"], "st": st, "lv": lv, "prog": round(prog, 3), "since": u["since"],
             "sold": u.get("_sold", []), "offer": u.get("offer"), "notes": u.get("_notes", []), "req": u.get("req_pending")}
 
 class GameError(Exception): pass
@@ -1085,6 +1080,31 @@ def prem_lot(gid):
     if not (PREM_MIN <= price <= AUC_MAX): return None
     return {"id": secrets.token_hex(4), "g": gid, "c": c, "price": price, "prem": 1}
 
+ID_AUC_N = 40
+def id_lots():
+    """ID на аукціоні: гарні візерунки + ID з подарунками (інколи однакові, інколи колекційні)."""
+    out = []; pool = [g["id"] for g in by_price()]
+    rich = sorted(pool, key=lambda g: -ALL[g]["price"])[:max(5, len(pool) // 3)]
+    pats = ["myth", "triple", "seq", "small", "word", "num100", "mirror"]
+    for i in range(ID_AUC_N * 3):
+        if len(out) >= ID_AUC_N: break
+        x = {"u": secrets.token_hex(5)}
+        if pool and random.random() < .4:
+            n = random.choices([1, 2, 3], weights=[5, 3, 2])[0]; same = n > 1 and random.random() < .5
+            g0 = random.choice(rich if random.random() < .4 else pool)
+            gs = [g0] * n if same else [random.choice(pool) for _ in range(n)]
+            base = list(_cat_code(random.choice(pats + ["mix"]))); pos = sorted(random.sample(range(3), n))
+            for k in pos: base[k] = "◇"
+            x.update(code="".join(base), gs=gs, gc=[coll_mini(g) if random.random() < .15 else None for g in gs], packed=False)
+        else:
+            cat = random.choices(pats, weights=[1, 3, 4, 4, 5, 6, 6])[0]
+            x.update(code=_cat_code(cat), gs=[], gc=[], packed=False)
+        id_fix(x)
+        if any(y["x"]["code"] == x["code"] and y["x"].get("gs") == x.get("gs") for y in out): continue
+        out.append({"id": secrets.token_hex(4), "x": x, "price": int(x["v"] * random.uniform(1.08, 1.3))})
+    out.sort(key=lambda l: -l["price"])
+    return out
+
 def auction_lots():
     day = int(time.time() // 86400); a = kv_get("auction") or {}
     if a.get("day") != day or a.get("v") != AUC_VER or (a.get("n0", 0) < AUC_N and len(GIFTS) > a.get("ng", 0)):
@@ -1102,8 +1122,10 @@ def auction_lots():
         lots = prem + lots
         lots.sort(key=lambda x: -x["price"])
         bought = a.get("bought", 0) if a.get("day") == day else 0
-        a = {"day": day, "v": AUC_VER, "lots": lots, "n0": len(lots), "ng": len(GIFTS), "bought": bought}
+        a = {"day": day, "v": AUC_VER, "lots": lots, "n0": len(lots), "ng": len(GIFTS), "bought": bought, "idl": id_lots()}
         kv_set("auction", a)
+    if "idl" not in a and GIFTS:
+        a["idl"] = id_lots(); kv_set("auction", a)
     return a
 
 # ---------------- Запити зірок + Telegram-бот адміна ----------------
@@ -1396,7 +1418,6 @@ def neg_action(op, b, u):
 def _neg_action(op, b, u):
     s = u.get("neg")
     if op == "start":
-        if AI_KEY and ai_wait(): raise GameError(f"🤖 Покупці відпочивають — закінчився ліміт ШІ. Повернуться через {ai_wait_txt()}")
         it = next((x for x in u["inv"] if x["u"] == b.get("item")), None)
         if not it: raise GameError("Подарунка немає")
         hist = [t for t in u.get("neg_h", []) if time.time() - t < 3600]
@@ -1413,9 +1434,7 @@ def _neg_action(op, b, u):
     if op == "say":
         txt = str(b.get("text") or "").strip()[:300]
         if not txt: raise GameError("Напиши відповідь")
-        ai = b.get("_ai")
-        if ai and ai.get("err"):   # ліміт / збій ШІ — покупець «задумався», розмова чекає
-            raise GameError(f"🤖 Покупець задумався — ліміт ШІ. Спробуй через {ai_wait_txt() if ai_wait() else 'хвилинку'}")
+        if (b.get("_ai") or {}).get("err"): b.pop("_ai", None)   # ліміт / збій ШІ — покупець говорить за звичайними правилами
         s["log"].append({"b": 0, "t": txt})
         if s["phase"] == "price":
             pr = _price_of(txt)
@@ -1489,12 +1508,17 @@ def neg_sell(s, u, price):
 # ---------------- ШІ для ботів-покупців (Google Gemini) ----------------
 # Якщо на Railway задано GEMINI_API_KEY, покупці говорять і оцінюють відповіді через Gemini.
 # Без ключа (або якщо ШІ не відповів) — працюють звичайні правила, як раніше.
-AI_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
+GEMINI_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
+GROQ_KEY = os.environ.get("GROQ_API_KEY", "").strip()
+AI_KEY = GROQ_KEY or GEMINI_KEY            # Groq — основний (ліміти щедріші), Gemini — запасний
+# Groq: кілька моделей по черзі — коли в одної ліміт, беремо наступну (у кожної свій денний ліміт)
+GROQ_MODELS = [m.strip() for m in os.environ.get("GROQ_MODELS", "openai/gpt-oss-120b,openai/gpt-oss-20b,llama-3.3-70b-versatile,llama-3.1-8b-instant").split(",") if m.strip()]
+GROQ_PAUSE = {}
 AI_PAUSE = [0.0]   # до якого часу ШІ «відпочиває» через ліміт (тоді боти-покупці не працюють)
 def ai_wait(): return max(0, int(AI_PAUSE[0] - time.time()))
 def ai_wait_txt():
     w = ai_wait(); return f"{w // 3600} год {w % 3600 // 60} хв" if w >= 3600 else f"{w // 60 + 1} хв" if w >= 60 else f"{w} с"
-AI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash-lite").strip()
+AI_MODEL = ("Groq" if GROQ_KEY else os.environ.get("GEMINI_MODEL", "gemini-2.5-flash-lite").strip())
 PERSONA_TXT = {
     "Колекціонер Макс": "досвідчений колекціонер, обожнює чорні фони, говорить впевнено",
     "Скептик Олег": "недовірливий, чіпляється до деталей, жорстко реагує на брехню",
@@ -1552,12 +1576,12 @@ def tts_audio(text, who):
     fp = os.path.join(TTS_DIR, key + ".wav")
     if os.path.exists(fp):
         with open(fp, "rb") as fh: return fh.read(), None
-    if not AI_KEY: return None, "nokey"
+    if not (GEMINI_KEY and os.environ.get("GEMINI_TTS") == "1"): return None, "nokey"   # живі голоси — тільки якщо ввімкнено (їдять ліміт)
     if TTS_PAUSE[0] > time.time(): return None, "limit"
     body = {"contents": [{"parts": [{"text": f"Скажи українською, {style}, природно, як жива людина в чаті: {text}"}]}],
             "generationConfig": {"responseModalities": ["AUDIO"], "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice}}}}}
     try:
-        req = urllib.request.Request(f"https://generativelanguage.googleapis.com/v1beta/models/{TTS_MODEL}:generateContent?key={AI_KEY}",
+        req = urllib.request.Request(f"https://generativelanguage.googleapis.com/v1beta/models/{TTS_MODEL}:generateContent?key={GEMINI_KEY}",
                                      data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
         with urllib.request.urlopen(req, timeout=40) as f: d = json.loads(f.read())
         part = next(x for x in d["candidates"][0]["content"]["parts"] if "inlineData" in x)["inlineData"]
@@ -1605,10 +1629,11 @@ def gemini_neg(ctx):
     else:
         task = "Відреагуй на відповідь. Це була остання відповідь — нових питань НЕ став, можна сказати, що подумаєш над ціною."
     user_msg = f"Розмова:\n{hist}\nПродавець (остання відповідь): {ctx['text']}\n\n{task}"
+    if GROQ_KEY: return groq_neg(ctx, sysmsg, user_msg)
     body = {"systemInstruction": {"parts": [{"text": sysmsg}]}, "contents": [{"role": "user", "parts": [{"text": user_msg}]}],
             "generationConfig": {"temperature": 0.9, "maxOutputTokens": 400, "responseMimeType": "application/json"}}
     try:
-        req = urllib.request.Request(f"https://generativelanguage.googleapis.com/v1beta/models/{AI_MODEL}:generateContent?key={AI_KEY}",
+        req = urllib.request.Request(f"https://generativelanguage.googleapis.com/v1beta/models/{AI_MODEL}:generateContent?key={GEMINI_KEY}",
                                      data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
         with urllib.request.urlopen(req, timeout=20) as r: d = json.loads(r.read())
         txt = d["candidates"][0]["content"]["parts"][0]["text"]
@@ -1631,6 +1656,40 @@ def gemini_neg(ctx):
         print("  ШІ:", e.code, msg[:200]); AI_PAUSE[0] = time.time() + 30; return {"err": "fail"}
     except Exception as e:
         print("  ШІ:", str(e)[:200]); AI_PAUSE[0] = time.time() + 30; return {"err": "fail"}
+
+def _ai_result(ctx, txt):
+    j = json.loads(re.search(r"\{.*\}", txt, re.S)[0])
+    reply = str(j.get("reply") or "").strip()[:400]
+    if not reply: return None
+    return {"reply": reply, "d": max(-25, min(20, int(j.get("trust_delta", 0) or 0))), "price": ctx["price"], "stage": ctx["stage"],
+            "lie": bool(j.get("lie")), "fooled": str(j.get("fooled") or "").strip()[:400]}
+
+def groq_neg(ctx, sysmsg, user_msg):
+    """Groq (безкоштовний ключ на console.groq.com). Якщо модель упирається в ліміт — пробуємо наступну.
+    Коли ліміт у всіх — повертаємо err, і покупець говорить за звичайними правилами (гра не стоїть)."""
+    now = time.time(); last = None
+    for mdl in GROQ_MODELS:
+        if GROQ_PAUSE.get(mdl, 0) > now: continue
+        body = {"model": mdl, "temperature": 0.9, "max_completion_tokens": 700, "response_format": {"type": "json_object"},
+                "messages": [{"role": "system", "content": sysmsg}, {"role": "user", "content": user_msg}]}
+        if "gpt-oss" in mdl: body["reasoning_effort"] = "low"
+        try:
+            req = urllib.request.Request("https://api.groq.com/openai/v1/chat/completions", data=json.dumps(body).encode(),
+                                         headers={"Content-Type": "application/json", "Authorization": f"Bearer {GROQ_KEY}", **UA})
+            with urllib.request.urlopen(req, timeout=20) as r: d = json.loads(r.read())
+            return _ai_result(ctx, d["choices"][0]["message"]["content"] or "")
+        except urllib.error.HTTPError as e:
+            try: msg = e.read().decode(errors="ignore")
+            except Exception: msg = ""
+            if e.code == 429:
+                ra = e.headers.get("retry-after"); per_day = "per day" in msg.lower() or "(RPD)" in msg or "(TPD)" in msg
+                GROQ_PAUSE[mdl] = now + (3600 if per_day else max(10, int(float(ra)) if ra else 60))
+                print(f"  ШІ: ліміт {mdl}, беру наступну модель"); last = "limit"; continue
+            if e.code in (400, 404): GROQ_PAUSE[mdl] = now + 3600; print(f"  ШІ: {mdl} недоступна ({e.code}) {msg[:150]}"); last = "fail"; continue
+            print("  ШІ:", e.code, msg[:200]); last = "fail"
+        except Exception as e:
+            print("  ШІ:", str(e)[:200]); last = "fail"
+    return {"err": last or "limit"}
 
 # ---------------- Боти-гравці на маркеті ----------------
 # «Звичайні» акаунти (user5975 тощо + Сєва): виставляють свої подарунки на маркет і купують лоти гравців за адекватну ціну.
@@ -1737,7 +1796,8 @@ def admin_op(op, b, me, u_me):
         return {"users": out}
     if op == "stats":
         a = kv_get("auction") or {}
-        return {"ai": (AI_MODEL + (f" · ліміт, пауза {ai_wait_txt()}" if ai_wait() else "")) if AI_KEY else "", "accounts": len(accs), "gifts": len(GIFTS), "all": len(ALL), "check": dict(CHECK),
+        return {"ai": (("Groq · " + ", ".join(m.split("/")[-1] + (" (ліміт)" if GROQ_PAUSE.get(m, 0) > time.time() else "") for m in GROQ_MODELS)) if GROQ_KEY
+                       else (AI_MODEL + (f" · ліміт, пауза {ai_wait_txt()}" if ai_wait() else ""))) if AI_KEY else "", "accounts": len(accs), "gifts": len(GIFTS), "all": len(ALL), "check": dict(CHECK),
                 "auction": len(a.get("lots", [])), "auc_bought": a.get("bought", 0)}
     if op == "reqs":
         return {"reqs": (kv_get("reqs") or [])[:60], "bot": bool(TG_TOKEN), "admins": len(kv_get("admin_chats") or [])}
@@ -1777,14 +1837,16 @@ def admin_op(op, b, me, u_me):
         want = [g for g in (b.get("gs") or []) if g in GIFTS]
         if want:
             x["gs"] = [want[min(k, len(want) - 1)] for k in range(code.count("◇"))]
-            x["t"] = id_tier(x["code"], x["gs"]); x["v"] = id_value(x); x["lab"] = id_score(x["code"], x["gs"])[1]
+            cl = b.get("gcoll") or []
+            x["gc"] = [coll_mini(g) if (k < len(cl) and cl[k]) else None for k, g in enumerate(x["gs"])]
+            x.pop("spins", None); id_fix(x)
         p.setdefault("ids", []).append(x); r["id"] = x
         if b.get("active"):   # одразу поставити як ID профілю
             p["ids"].remove(x)
             if p.get("pid"):
-                old = {"u": secrets.token_hex(5), "packed": False, "code": p["pid"], "gs": p.get("pid_gs", []), "t": p.get("pid_t", 0)}
-                old["v"] = id_value(old); old["lab"] = id_score(old["code"], old["gs"])[1]; p["ids"].append(old)
-            p["pid"], p["pid_t"], p["pid_gs"] = x["code"], x["t"], x["gs"]
+                old = id_fix({"u": secrets.token_hex(5), "packed": False, "code": p["pid"], "gs": p.get("pid_gs", []), "gc": p.get("pid_gc", [])})
+                p["ids"].append(old)
+            p["pid"], p["pid_t"], p["pid_gs"], p["pid_gc"] = x["code"], x["t"], x["gs"], x.get("gc", [])
     elif op == "reset":
         p = {}; kv_set(pkey(to), {}); p = load_player(to); p["user"] = accs[to]["name"]; p["nick"] = accs[to]["name"]
         if self_: u_me.clear(); u_me.update(p)
@@ -1843,8 +1905,8 @@ def action(name, b, user):
         xs = [x for x in u["ids"] if x["u"] in us and not x.get("packed")]
         if len(us) != 3 or len(xs) != 3: raise GameError("Обери рівно 3 розпаковані ID")
         V = sum(id_value(x) for x in xs)
-        kind = "legend" if V >= 45000 else "gift" if V >= 20000 else random.choice(["mirror", "letters", "digits"]) if V >= 7000 else "basic"
-        cands = [mk_idcode_kind(kind)[0] for _ in range(3 if V >= 7000 else 2)]
+        kind = "giftx3" if V >= 3_000_000 else "legend" if V >= 300_000 else random.choice(["seq", "word", "triple"]) if V >= 60_000 else random.choice(["mirror", "letters", "digits", "twin"]) if V >= 10_000 else "basic"
+        cands = [mk_idcode_kind(kind)[0] for _ in range(3 if V >= 10_000 else 2)]
         best = max((fill_id({"u": secrets.token_hex(5)}, c) for c in cands), key=lambda x: x["v"])
         for x in xs: u["ids"].remove(x)
         u["ids"].append(best); stat("id_merge"); res = {"id": best, "kind": kind, "spent": V}
@@ -1857,11 +1919,13 @@ def action(name, b, user):
         L, D = "ABCDEFGHIJKLMNOPQRSTUVWXYZ", "0123456789"
         digits = sum(ch.isdigit() for k, ch in enumerate(code) if k != i)
         pool = D if digits == 2 else L if digits == 0 else L + D
-        gs = list(x.get("gs") or []); gi = sum(1 for k in range(i) if code[k] == "◇")
-        if code[i] == "◇": gs.pop(gi)
-        if random.random() < .02: code[i] = "◇"; gs.insert(gi, random.choice([g["id"] for g in by_price()] or ["?"]))
+        gs = list(x.get("gs") or []); gc = list(x.get("gc") or [None] * len(gs)); gi = sum(1 for k in range(i) if code[k] == "◇")
+        if code[i] == "◇": gs.pop(gi); gc.pop(gi)
+        if random.random() < .003:
+            code[i] = "◇"; g = random.choice([g["id"] for g in by_price()] or ["?"]); gs.insert(gi, g)
+            gc.insert(gi, coll_mini(g) if random.random() < ID_COLL_P else None)
         else: code[i] = random.choice(pool)
-        x["code"] = "".join(code); x["gs"] = gs; x["t"] = id_tier(x["code"], gs); x["v"] = id_value(x); x["lab"] = id_score(x["code"], gs)[1]
+        x["code"] = "".join(code); x["gs"] = gs; x["gc"] = gc; x.pop("spins", None); id_fix(x)
         stat("id_reroll"); res = {"id": x, "i": i}
     elif name in ("unpack_id", "sell_id", "set_id"):
         x = next((i for i in u["ids"] if i["u"] == b.get("id")), None)
@@ -1874,9 +1938,9 @@ def action(name, b, user):
         else:
             if x.get("packed"): raise GameError("Спочатку розпакуй")
             u["ids"].remove(x)
-            old = {"u": secrets.token_hex(5), "packed": False, "code": u["pid"], "gs": u.get("pid_gs", []), "t": u.get("pid_t", 0)}
-            old["v"] = id_value(old); old["lab"] = id_score(old["code"], old["gs"])[1]; u["ids"].append(old)
-            u["pid"], u["pid_t"], u["pid_gs"] = x["code"], x["t"], x.get("gs", [])
+            old = id_fix({"u": secrets.token_hex(5), "packed": False, "code": u["pid"], "gs": u.get("pid_gs", []), "gc": u.get("pid_gc", [])})
+            u["ids"].append(old)
+            u["pid"], u["pid_t"], u["pid_gs"], u["pid_gc"] = x["code"], x["t"], x.get("gs", []), x.get("gc", [])
     elif name == "admin":   # адмін-панель
         if not ADMIN_CODE: raise GameError("Код адміна не задано (змінна ADMIN_CODE на Railway)")
         if not hmac.compare_digest(str(b.get("code", "")), ADMIN_CODE): raise GameError("Невірний код адміна")
@@ -2033,7 +2097,13 @@ def action(name, b, user):
             res = {"item": it}
     elif name == "auction":
         a = auction_lots()
-        res = {"lots": [x for x in a["lots"] if x["g"] in ALL], "next": int((a["day"] + 1) * 86400 - time.time())}
+        res = {"lots": [x for x in a["lots"] if x["g"] in ALL], "idl": a.get("idl", []), "next": int((a["day"] + 1) * 86400 - time.time())}
+    elif name == "auc_buy_id":
+        a = auction_lots(); lot = next((x for x in a.get("idl", []) if x["id"] == b.get("id")), None)
+        if not lot: raise GameError("Цей ID уже купили")
+        pay(lot["price"]); a["idl"].remove(lot); a["bought"] = a.get("bought", 0) + 1; kv_set("auction", a)
+        x = dict(lot["x"]); x["u"] = secrets.token_hex(5); x.pop("spins", None); id_fix(x)
+        u.setdefault("ids", []).append(x); stat("auc"); res = {"id": x}
     elif name == "auc_buy":
         a = auction_lots(); lot = next((x for x in a["lots"] if x["id"] == b.get("id")), None)
         if not lot: raise GameError("Цей лот уже купили")
@@ -2217,7 +2287,7 @@ class H(BaseHTTPRequestHandler):
         try:
             if m[1] == "neg" and body.get("op") == "say" and AI_KEY:
                 with LOCK: ctx = neg_ai_ctx(user, body)        # швидко: лише читаємо стан
-                if ctx: body["_ai"] = {"err": "limit"} if ai_wait() else gemini_neg(ctx)   # повільно: питаємо ШІ без блокування гри
+                if ctx: body["_ai"] = {"err": "limit"} if (ai_wait() and not GROQ_KEY) else gemini_neg(ctx)   # повільно: питаємо ШІ без блокування гри
             with LOCK: return self.send(200, action(m[1], body, user))
         except GameError as e:
             return self.send(200, {"error": str(e)})
