@@ -617,22 +617,22 @@ def look_kinds(gid, m, b):
     col = model_color(gid, m)
     out = []
     blk = is_black_bd(b)
-    if blk: out.append(("Чорний фон", 2.0, "blk"))
+    if blk: out.append(("Чорний фон", 4.0, "blk"))
     if not col: return out
     hm, sm, lm = col; hb, sb, lb = hex_hsl(BACKDROPS[b][1])
     if blk and lm < 0.30 and sm < 0.45:
-        out.append(("Чорний монохром", 10.0, "black")); return out
+        out.append(("Чорний монохром", 30.0, "black")); return out
     if lb > 0.80 and lm > 0.72 and sm < 0.35:
-        out.append(("Білий монохром", 4.0, "white")); return out
+        out.append(("Білий монохром", 8.0, "white")); return out
     gold_b = 33 <= hb <= 56 and sb > 0.45 and 0.35 <= lb <= 0.78
     gold_m = 33 <= hm <= 56 and sm > 0.35 and 0.3 <= lm <= 0.8
     if gold_b and gold_m:
-        out.append(("Золотий сет", 3.0, "gold")); return out
+        out.append(("Золотий сет", 6.0, "gold")); return out
     if (sb >= 0.25 and sm >= 0.25 and _hd(hm, hb) < 14 and abs(lm - lb) < 0.25) or \
        (sb < 0.12 and sm < 0.12 and abs(lm - lb) < 0.15 and not blk):
-        out.append(("Монохром", 2.5, "mono")); return out
+        out.append(("Монохром", 4.0, "mono")); return out
     if blk and sm > 0.55 and 0.40 <= lm <= 0.75:
-        out.append(("Неон", 1.6, "neon")); return out
+        out.append(("Неон", 2.5, "neon")); return out
     if abs(lm - lb) < 0.10 and _hd(hm, hb) > 70 and sm > 0.2 and sb > 0.2:
         out.append(("Невдале поєднання", 0.75, "clash")); return out
     if sb < 0.15 and sm < 0.15 and not blk:
@@ -658,7 +658,7 @@ def coll_value(gid, c):
     if nf > 1: parts.append(["Номер", nf])
     k = 1.0
     for p in parts: k *= p[1]
-    return round(min(k, 500), 2), [[n, round(f, 2)] for n, f in parts if abs(f - 1) > .01], mk
+    return round(min(k, 3000), 2), [[n, round(f, 2)] for n, f in parts if abs(f - 1) > .01], mk
 
 TARGET_MULT, TARGET_MAX = 5, 0.5
 
@@ -983,7 +983,8 @@ class GameError(Exception): pass
 # ---------------- Аукціон ----------------
 # Спільний для всіх акаунтів ринок уже покращених «крутих» подарунків (чорні фони, монохроми, рідкісні моделі,
 # гарні номери) до 3 000 000 ⭐. Щодоби — нові лоти; куплений лот зникає для всіх.
-AUC_N, AUC_MAX, AUC_MIN = 320, 3_000_000, 2_000
+AUC_N, AUC_MAX, AUC_MIN = 320, 15_000_000, 2_000
+AUC_VER = 2   # змінилась оцінка — лоти перегенеровуються
 MARKET_FEE, MARKET_MAX = 0.05, 30   # комісія маркету 5%, до 30 лотів на гравця
 
 def auc_lot(gid):
@@ -998,7 +999,7 @@ def auc_lot(gid):
 
 def auction_lots():
     day = int(time.time() // 86400); a = kv_get("auction") or {}
-    if a.get("day") != day or (a.get("n0", 0) < AUC_N and len(GIFTS) > a.get("ng", 0)):
+    if a.get("day") != day or a.get("v") != AUC_VER or (a.get("n0", 0) < AUC_N and len(GIFTS) > a.get("ng", 0)):
         pool = [gid for gid, g in GIFTS.items() if not g.get("basic") and len(g.get("ok", [])) > 1]
         lots, tries = [], 0
         while pool and len(lots) < AUC_N and tries < AUC_N * 12:
@@ -1006,7 +1007,7 @@ def auction_lots():
             if lot: lots.append(lot)
         lots.sort(key=lambda x: -x["price"])
         bought = a.get("bought", 0) if a.get("day") == day else 0
-        a = {"day": day, "lots": lots, "n0": len(lots), "ng": len(GIFTS), "bought": bought}
+        a = {"day": day, "v": AUC_VER, "lots": lots, "n0": len(lots), "ng": len(GIFTS), "bought": bought}
         kv_set("auction", a)
     return a
 
@@ -1122,14 +1123,14 @@ NEG_PERSONAS = [
 YES = ("так", "да", "ага", "yes", "yep", "звісно", "конечно", "звичайно", "+", "є", "угу")
 NO = ("ні", "нет", "не", "no", "неа", "нема", "немає")
 
-def _norm(t): return re.sub(r"[^\w%#.,◇ ]+", " ", (t or "").lower()).strip()
+def _nn(t): return re.sub(r"[^\w%#.,◇ ]+", " ", (t or "").lower()).strip()
 def _yn(t):
-    w = set(_norm(t).replace(",", " ").split())
+    w = set(_nn(t).replace(",", " ").split())
     if w & set(YES): return True
     if w & set(NO): return False
     return None
 def _has_name(t, name):
-    t, n = _norm(t), _norm(name)
+    t, n = _nn(t), _nn(name)
     if not n: return False
     if n in t: return True
     words = [x for x in t.split() if len(x) >= 3]; parts = [x for x in n.split() if len(x) >= 3] or [n]
@@ -1178,7 +1179,7 @@ def neg_check(key, ans, f, per):
     """→ (зміна довіри, відповідь бота)."""
     t = ans or ""; yn = _yn(t); nums = _nums(t); H = per["harsh"]
     good = lambda d, m: (d, m); bad = lambda d, m: (-round(d * H), m)
-    if len(_norm(t)) < 1: return bad(10, "Мовчиш? Підозріло 🤔")
+    if len(_nn(t)) < 1: return bad(10, "Мовчиш? Підозріло 🤔")
     if key == "model":
         return good(15, "Ага, точно, "+f["model"]+". 👍") if _has_name(t, f["model"]) else bad(20, "Щось не схоже. Модель там інша 😒")
     if key == "bd":
@@ -1217,7 +1218,7 @@ def neg_check(key, ans, f, per):
         else:
             if _has_name(t, f["name"]): pts += 6
             if "лімі" in t.lower(): pts += 8 if f["limited"] else -10
-        if len(_norm(t)) > 40: pts += 3
+        if len(_nn(t)) > 40: pts += 3
         if pts <= 0: return (pts - 6, "Це все? Не переконав 😐")
         return (min(30, pts), "Звучить переконливо 👌" if pts >= 15 else "Ну, щось у цьому є.")
     if key == "val":
@@ -1239,7 +1240,7 @@ def neg_check(key, ans, f, per):
         if not nums: return bad(5, "Скільки? Число.")
         return good(10, "Так, ціна така.") if abs(nums[0] - f["price0"]) <= f["price0"] * .25 else bad(10, "Ні, в магазині інша ціна.")
     if key == "why2":
-        return good(3 if len(_norm(t)) > 6 else 0, random.choice(["Зрозумів.", "Ок, буває.", "Ясно 👌"]))
+        return good(3 if len(_nn(t)) > 6 else 0, random.choice(["Зрозумів.", "Ок, буває.", "Ясно 👌"]))
     if key == "disc":
         if yn is True: return (8, "О, люблю таких продавців! 😊")
         if yn is False: return (-2, "Жорстко. Ну гаразд.")
@@ -1594,6 +1595,8 @@ def action(name, b, user):
         res = neg_action(b.get("op"), b, u)
     elif name == "market":   # маркетплейс гравців
         m = kv_get("market") or {"lots": []}
+        for x in m["lots"]:
+            if x["it"].get("c") and x["it"]["g"] in ALL: finish_coll(x["it"]["g"], x["it"]["c"])
         res = {"lots": [x for x in m["lots"] if x["it"]["g"] in ALL], "me": user, "fee": MARKET_FEE}
     elif name == "mk_list":
         it = find(b.get("item")); price = int(b.get("price", 0))

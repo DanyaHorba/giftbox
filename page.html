@@ -759,6 +759,13 @@ body:not(.act) #v .selg [data-selit]{animation-play-state:running!important}
 .upanel,.tgd{scroll-margin-top:84px}
 [data-tgt^='lot:'] .price{display:none}
 .upts{margin-bottom:10px}
+
+.admok{position:relative;display:flex;flex-direction:column;align-items:center;text-align:center;gap:4px;padding:16px 12px 14px;margin-bottom:12px;border-radius:18px;background:linear-gradient(180deg,rgba(52,199,89,.22),rgba(52,199,89,.06));box-shadow:inset 0 0 0 2px rgba(52,199,89,.5);animation:admok .55s cubic-bezier(.2,1.5,.4,1)}
+.admok b{font-size:17px}.admok span{font-size:13px;color:var(--hint)}
+.admok>button{position:absolute;top:6px;right:8px;font-size:14px;color:var(--hint)}
+.admok-i{font-size:46px;animation:admspin .8s ease-out}.admok-g{width:92px;height:92px;animation:admspin .8s ease-out}.admok-g img,.admok-g .an{width:100%;height:100%}
+.admok-id{width:150px;animation:admspin .8s ease-out}
+@keyframes admok{0%{transform:scale(.6);opacity:0}}@keyframes admspin{0%{transform:scale(.2) rotate(-25deg)}70%{transform:scale(1.15) rotate(6deg)}}
 </style></head><body>
 <div class="app"><div class="head"><div class="row1"><div class="ttl">Подарунки</div>
 <div class="bal"><svg class="st" viewBox="0 0 24 24"><path d="M12 1.8l3.1 6.6 7.2.9-5.3 5 1.4 7.1L12 17.9l-6.4 3.5L7 14.3l-5.3-5 7.2-.9z" fill="#ffb800"/></svg><span id="bal">…</span></div>
@@ -854,7 +861,7 @@ function mview(spec){const g=G(window._mg);if(!g)return;const [t,si]=spec.split(
  if(t==='m'){const tot=(g.ok||[]).reduce((a,k)=>a+g.models[k].w,0);pc=g.models[i].w/Math.max(1,tot);title=g.models[i].n;
   h='<div class="mvbox" id="mvbox" style="background:'+bgCss({b:0})+'">'+A('mj/'+g.id+'/'+i)+'</div>';extra='<div class="mvhint">Фон крутиться, щоб показати, як модель виглядає на різних фонах</div>'}
  else if(t==='b'){const b=M.backdrops[i];pc=b[4]/1000;title=b[0];const dk=(b[1]+b[2]).toLowerCase();
-  h='<div class="mvbox" style="background:'+bgCss({b:i})+'"><img src="/f/op/'+g.id+'.png" alt=""></div>';extra=/black|onyx/i.test(b[0])?'<div class="mvhint">Чорний фон робить подарунок дорожчим ×2</div>':''}
+  h='<div class="mvbox" style="background:'+bgCss({b:i})+'"><img src="/f/op/'+g.id+'.png" alt=""></div>';extra=/black|onyx/i.test(b[0])?'<div class="mvhint">Чорний фон робить подарунок дорожчим ×4</div>':''}
  else{const x=g.pats[i],tot=g.pats.reduce((a,y)=>a+y.w,0);pc=x.w/Math.max(1,tot);title=x.n;
   h='<div class="mvbox mvpat" style="background:'+bgCss({b:0})+'"><div class="mvtile" style="-webkit-mask-image:url(/f/pp/'+g.id+'/'+i+'.png);mask-image:url(/f/pp/'+g.id+'/'+i+'.png)"></div><img src="/f/op/'+g.id+'.png" alt=""></div>'}
  if(t==='m'&&(g.ok||[]).includes(i)){const tc=tchance(g,i);acts='<div class="tgbox"><div class="tgh">🎯 Хочеш саме цю модель?</div><div class="tgc"><b>'+fp(tc*100)+'</b><span>шанс в апгрейдері · '+odds1(tc)+'</span></div>'+
@@ -1059,6 +1066,8 @@ function bit(pk,x,y){const b=document.createElement('i');b.className='pbit';cons
 let ADM='';
 let ADMR=null,ADMT='req',ADMU='',ADML=null,ADMG=null,ADMQ='',ADMO={n:1,coll:0,m:'',b:'',s:'',serial:'',black:0,mono:0},ADMI={code:'',gs:[],active:0,q:''},ADMS=null;
 const admTabs=[['req','📨','Запити'],['stars','⭐','Зірки'],['users','👥','Гравці'],['gift','🎁','Подарунок'],['id','🆔','ID'],['server','🖥','Сервер']];
+let ADMOK='';
+function admOk(html,cols){ADMOK=html;adminSheet();note('success');const b=document.querySelector('#sh .admok');if(b){b.scrollIntoView({block:'nearest',behavior:'smooth'});confetti(cols||['#34c759','#ffd54f','#fff'],140,b)}}
 async function admCall(op,x){return (await call('admin',Object.assign({code:ADM,op},x||{})))}
 async function admUsers(){try{ADML=(await admCall('users')).users}catch(e){ADML=ADML||[]}}
 function admWho(){const L=ADML||[];return '<div class="admwho"><span>Кому:</span><select id="admu">'+L.map(x=>'<option value="'+esc(x.user)+'"'+(x.user===ADMU?' selected':'')+'>'+esc(x.name)+(x.user===ADMU?'':'')+' · '+fmtk(x.bal)+' ⭐</option>').join('')+'</select></div>'}
@@ -1086,7 +1095,7 @@ function adminSheet(){if(!ADM){sheet('<div style="font-size:52px">🔐</div><h3>
  else{const st=ADMS;h='<div class="admstats">'+(st?[['👥 Акаунтів',st.accounts],['🎁 Колекцій у грі',st.gifts+' / '+st.all],['🔍 Перевірка',st.check.running?'йде: '+st.check.done+'/'+st.check.total:'готово'],['🔨 Лотів на аукціоні',st.auction],['🛒 Куплено лотів сьогодні',st.auc_bought]].map(([a,b])=>'<div><span>'+a+'</span><b>'+b+'</b></div>').join(''):'<div class="sub">Завантажую…</div>')+'</div>'+
    '<button class="big alt" data-admauc>🔨 Оновити лоти аукціону зараз</button><div class="h2" style="text-align:left">🧪 Тест анімацій</div><div class="sub" style="text-align:left">Сервер пробує завантажити анімацію кожного подарунка й моделі. Що не завантажилось — ховається з гри.</div><div id="atest" class="atest"></div><button class="big" data-atest>Запустити тест</button>';
   if(!st)admCall('stats').then(r=>{ADMS=r;if(ADMT==='server')adminSheet()}).catch(()=>{})}
- sheet('<h3>⚙️ Адмін-панель</h3><div class="admtabs">'+admTabs.map(([k,ic,t])=>'<button data-admt="'+k+'" class="'+(ADMT===k?'on':'')+'"><i>'+ic+'</i>'+t+'</button>').join('')+'</div><div class="admbody">'+h+'</div><button class="big alt" data-admout>Вийти з адмінки</button>');
+ sheet('<h3>⚙️ Адмін-панель</h3><div class="admtabs">'+admTabs.map(([k,ic,t])=>'<button data-admt="'+k+'" class="'+(ADMT===k?'on':'')+'"><i>'+ic+'</i>'+t+'</button>').join('')+'</div><div class="admbody">'+(ADMOK?'<div class="admok"><button data-admokx>✕</button>'+ADMOK+'</div>':'')+h+'</div><button class="big alt" data-admout>Вийти з адмінки</button>');
  const su=$('admu');su&&(su.onchange=e=>{ADMU=e.target.value;adminSheet()});
  const gq=$('admgq');gq&&(gq.oninput=e=>{ADMQ=e.target.value;const k=gq.selectionStart;adminSheet();const n=$('admgq');n.focus();n.setSelectionRange(k,k)});
  const iq=$('admiq');iq&&(iq.oninput=e=>{ADMI.q=e.target.value;const k=iq.selectionStart;admSaveId();adminSheet();const n=$('admiq');n.focus();n.setSelectionRange(k,k)});
@@ -1095,13 +1104,13 @@ function admSaveGift(){const v=id=>{const e=$(id);return e?(e.type==='checkbox'?
  [['n','admgn'],['coll','admcoll'],['m','admm'],['b','admb'],['s','adms'],['serial','admser'],['black','admblk'],['mono','admmono']].forEach(([k,id])=>{const x=v(id);if(x!==undefined)o[k]=x});o.n=Math.max(1,Math.min(50,+o.n||1))}
 function admSaveId(){const c=$('admidc'),a=$('admact');if(c)ADMI.code=c.value;if(a)ADMI.active=a.checked?1:0}
 async function admLogin(){const c=(($('admc')||{}).value||'').trim();if(!c){toast('Введи код');return}try{await call('admin',{op:'check',code:c});ADM=c;ADML=null;hap('medium');adminSheet()}catch(e){}}
-async function admin(op,n){if(!n&&op!=='set'){toast('Введи число');return}try{const r=(await admCall(op==='take'?'give':op,{to:ADMU,n:op==='take'?-n:n})).result;const x=ADML.find(y=>y.user===ADMU);if(x)x.bal=r.bal;toast(op==='set'?'Баланс: '+fmt(r.bal)+' ⭐':(op==='take'?'−':'+')+fmt(n)+' ⭐');hap('medium');adminSheet()}catch(e){if(/код/i.test(e.message)){ADM='';adminSheet()}}}
+async function admin(op,n){if(!n&&op!=='set'){toast('Введи число');return}try{const r=(await admCall(op==='take'?'give':op,{to:ADMU,n:op==='take'?-n:n}));const x=ADML.find(y=>y.user===ADMU);if(x)x.bal=r.bal;admOk('<div class="admok-i">⭐</div><b>'+(op==='set'?'Баланс встановлено':(op==='take'?'Забрано ':'Видано ')+fmt(n)+' ⭐')+'</b><span>'+esc((x||{}).name||ADMU)+' · тепер '+fmt(r.bal)+' ⭐</span>')}catch(e){if(/код/i.test(e.message)){ADM='';adminSheet()}}}
 async function admAct(op){const x=ADML.find(y=>y.user===ADMU);if(!x)return;const x2={to:ADMU};
  if(op==='pw'){x2.p=(($('admpw')||{}).value||'').trim();if(x2.p.length<4){toast('Пароль: щонайменше 4 символи');return}}
  if((op==='reset'||op==='delete')&&!window.confirmAdm){window.confirmAdm=op;toast('Натисни ще раз, щоб підтвердити');setTimeout(()=>window.confirmAdm=null,3000);return}
  window.confirmAdm=null;try{await admCall(op,x2);toast(op==='pw'?'Пароль змінено':op==='reset'?'Прогрес скинуто':'Акаунт видалено');if(op==='delete')ADMU='';await admUsers();if(!ADMU)ADMU=(ADML[0]||{}).user||'';adminSheet()}catch(e){}}
-async function admGive(){admSaveGift();const o=ADMO;try{const r=(await admCall('gift',{to:ADMU,gid:ADMG,n:o.n,coll:o.coll,m:o.m,b:o.b,s:o.s,serial:o.serial,black:o.black,mono:o.mono})).result;toast('Видано: '+r.n+' × '+G(ADMG).name);hap('medium');await admUsers();adminSheet()}catch(e){}}
-async function admIdGo(){admSaveId();const I=ADMI;if(!I.code.trim()){toast('Введи ID');return}try{const r=(await admCall('id',{to:ADMU,idc:I.code,gs:I.gs,active:I.active})).result;toast('Видано ID '+r.id.code.replace(/◇/g,'🎁')+' · '+tierOf(r.id.t)[0]);hap('medium');await admUsers();adminSheet()}catch(e){}}
+async function admGive(){admSaveGift();const o=ADMO;try{const r=(await admCall('gift',{to:ADMU,gid:ADMG,n:o.n,coll:o.coll,m:o.m,b:o.b,s:o.s,serial:o.serial,black:o.black,mono:o.mono}));await admUsers();const who=(ADML.find(y=>y.user===ADMU)||{}).name||ADMU;admOk('<div class="admok-g">'+IMG(png(r.item))+'</div><b>Видано '+r.n+' × '+esc(G(ADMG).name)+(r.item.c?' #'+esc(sn(r.item.c)):'')+'</b><span>гравцю '+esc(who)+(r.item.c?' · цінність '+fmt(val(r.item))+' ⭐':'')+'</span>',['#ffc531','#fff','#b26bff'])}catch(e){}}
+async function admIdGo(){admSaveId();const I=ADMI;if(!I.code.trim()){toast('Введи ID');return}try{const r=(await admCall('id',{to:ADMU,idc:I.code,gs:I.gs,active:I.active}));await admUsers();const who=(ADML.find(y=>y.user===ADMU)||{}).name||ADMU;admOk('<div class="admok-id">'+idCard(r.id)+'</div><b>Видано ID · '+tierOf(r.id.t)[0]+'</b><span>гравцю '+esc(who)+(ADMI.active?' · поставлено в профіль':'')+'</span>',['#b26bff','#fff','#26d0c9'])}catch(e){}}
 function idsTab(){const P=M.id_packs||[],AZ='ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';const t=tierOf(S.pid_t||0);
  return '<div class="chead"><b>ID</b><span>Вибивай ID з 3 символів. Рідкість: '+M.id_tiers.map(x=>'<i style="color:'+x[2]+'">'+x[0]+'</i>').join(' · ')+'</span></div>'+
  spdSel()+'<div class="myid" style="--tc:'+t[2]+'"><span>Твій ID</span><b>'+idh(S.pid,S.pid_gs,1)+'</b><em class="tierb" style="--tc:'+t[2]+'">'+t[0]+'</em></div>'+
@@ -1151,7 +1160,7 @@ let shm='shop',AUC=null,aucF='all',aucS='hi',aucN=60;
 function shSw(){return '<div class="gsw shsw"><button data-shm="shop" class="'+(shm==='shop'?'on':'')+'">🛍️ Магазин</button><button data-shm="auc" class="'+(shm==='auc'?'on':'')+'">🔨 Аукціон</button><button data-shm="mk" class="'+(shm==='mk'?'on':'')+'">🏪 Маркет</button></div>'}
 async function aucLoad(){try{AUC=await call('auction');AUC.t0=Date.now()}catch(e){AUC={lots:[],next:0,t0:Date.now()}}if(tab==='shop'&&shm==='auc')render()}
 const aucOk={all:()=>1,blk:x=>x.c.blk,mono:x=>x.c.mono,num:x=>x.c.nr,top:x=>x.price>=500000};
-function aucHTML(){const head='<div class="chead"><b>Аукціон</b><span>Уже покращені круті подарунки: чорні фони, монохроми, рідкісні моделі й гарні номери. Ціни до 3 000 000 ⭐. Купив — лот зникає. Щодоби нові лоти.</span></div>';
+function aucHTML(){const head='<div class="chead"><b>Аукціон</b><span>Уже покращені круті подарунки: чорні фони, монохроми, рідкісні моделі й гарні номери. Найкращі — мільйони ⭐. Купив — лот зникає. Щодоби нові лоти.</span></div>';
  if(!AUC)return head+'<div class="sub">Завантажую лоти…</div>';
  const left=Math.max(0,AUC.next-Math.round((Date.now()-AUC.t0)/1000)),hh=Math.floor(left/3600),mm=Math.floor(left%3600/60);
  let l=AUC.lots.filter(aucOk[aucF]);l.sort((a,b)=>aucS==='hi'?b.price-a.price:a.price-b.price);
@@ -1284,7 +1293,7 @@ function consSheet(cb,old){const c={name:'Міні-пак',color:'#8e9bb5',pool:
   else{out.innerHTML='<b class="won">'+esc(G(cb.item.g).name)+'</b> · '+fmt(val(cb.item))+' ⭐';note('success');confetti(['#34c759','#fff','#ffd54f'],100,$('mpk'));const g0=pk.querySelector('.gi.g0');g0&&(g0.innerHTML=IMG(png(cb.item)));pk.querySelectorAll('.gi.g1,.gi.g2').forEach(e=>e.style.opacity=0)}
   $('mprest').classList.add('show')})()}
 
-document.addEventListener('click',async e=>{const t=e.target.closest('[data-boost],[data-bt],[data-bsel],[data-improveb],[data-spd],[data-chid],[data-sellids],[data-qd],[data-qs],[data-mt],[data-upm],[data-cs],[data-craftgo],[data-cauto],[data-cclr],[data-mview],[data-mvup],[data-mvclose],[data-mvtg],[data-mups],[data-mupm],[data-mupgo],[data-admlogin],[data-admout],[data-atest],[data-admt],[data-admsel],[data-admx],[data-admg],[data-admgive],[data-admgs],[data-admgsx],[data-admidgo],[data-admauc],[data-shm],[data-upt],[data-upmore],[data-tts],[data-neg],[data-negq],[data-negacc],[data-negleave],[data-ask],[data-askn],[data-askgo],[data-admreq],[data-mkf],[data-mks],[data-mkre],[data-mklot],[data-mkcancel],[data-mkbuy],[data-mklist],[data-mkpq],[data-mkgo],[data-selmode],[data-selit],[data-selall],[data-selsell],[data-idmerge],[data-mgs],[data-idmergego],[data-idrr],[data-rru],[data-rri],[data-rrback],[data-aucf],[data-aucs],[data-aucmore],[data-lot],[data-aucbuy],[data-gw],[data-game],[data-bet],[data-spin],[data-pref],[data-adm],[data-admop],[data-unpackall],[data-buyid],[data-idu],[data-unpack],[data-sellid],[data-setid],[data-mult],[data-pf],[data-copy],[data-nick],[data-savenick],[data-t],[data-buy],[data-mine],[data-case],[data-back],[data-mb],[data-src],[data-tgt],[data-close],[data-sell],[data-dobuy],[data-toup],[data-improve],#open');if(!t){if(e.target===$('ov'))closeSheet();return}const d=t.dataset;hap();
+document.addEventListener('click',async e=>{const t=e.target.closest('[data-boost],[data-bt],[data-bsel],[data-improveb],[data-spd],[data-chid],[data-sellids],[data-qd],[data-qs],[data-mt],[data-upm],[data-cs],[data-craftgo],[data-cauto],[data-cclr],[data-mview],[data-mvup],[data-mvclose],[data-mvtg],[data-mups],[data-mupm],[data-mupgo],[data-admlogin],[data-admout],[data-atest],[data-admt],[data-admsel],[data-admx],[data-admg],[data-admgive],[data-admgs],[data-admgsx],[data-admidgo],[data-admauc],[data-shm],[data-admokx],[data-upt],[data-upmore],[data-tts],[data-neg],[data-negq],[data-negacc],[data-negleave],[data-ask],[data-askn],[data-askgo],[data-admreq],[data-mkf],[data-mks],[data-mkre],[data-mklot],[data-mkcancel],[data-mkbuy],[data-mklist],[data-mkpq],[data-mkgo],[data-selmode],[data-selit],[data-selall],[data-selsell],[data-idmerge],[data-mgs],[data-idmergego],[data-idrr],[data-rru],[data-rri],[data-rrback],[data-aucf],[data-aucs],[data-aucmore],[data-lot],[data-aucbuy],[data-gw],[data-game],[data-bet],[data-spin],[data-pref],[data-adm],[data-admop],[data-unpackall],[data-buyid],[data-idu],[data-unpack],[data-sellid],[data-setid],[data-mult],[data-pf],[data-copy],[data-nick],[data-savenick],[data-t],[data-buy],[data-mine],[data-case],[data-back],[data-mb],[data-src],[data-tgt],[data-close],[data-sell],[data-dobuy],[data-toup],[data-improve],#open');if(!t){if(e.target===$('ov'))closeSheet();return}const d=t.dataset;hap();
  if(d.t){tab=d.t;caseI=null;window.scrollTo(0,0);return render()}
  if(d.game){game=d.game;return render()}
  if(d.boost)return boostSheet(d.boost);
@@ -1311,7 +1320,7 @@ document.addEventListener('click',async e=>{const t=e.target.closest('[data-boos
  if(d.pf){window._pf=d.pf;return render()}
  if(d.admlogin!==undefined)return admLogin();
  if(d.atest!==undefined)return atest(1);
- if(d.admt){admSaveGift();admSaveId();ADMT=d.admt;if(d.admt==='server')ADMS=null;if(d.admt==='req')ADMR=null;if(d.admt==='users')admUsers().then(adminSheet);return adminSheet()}
+ if(d.admt){admSaveGift();admSaveId();ADMOK='';ADMT=d.admt;if(d.admt==='server')ADMS=null;if(d.admt==='req')ADMR=null;if(d.admt==='users')admUsers().then(adminSheet);return adminSheet()}
  if(d.admsel){ADMU=d.admsel;return adminSheet()}
  if(d.admx)return admAct(d.admx);
  if(d.admg){admSaveGift();ADMG=d.admg;return adminSheet()}
@@ -1319,7 +1328,7 @@ document.addEventListener('click',async e=>{const t=e.target.closest('[data-boos
  if(d.admgs){admSaveId();if(!ADMI.gs.includes(d.admgs)&&ADMI.gs.length<3)ADMI.gs.push(d.admgs);return adminSheet()}
  if(d.admgsx!==undefined){admSaveId();ADMI.gs.splice(+d.admgsx,1);return adminSheet()}
  if(d.admidgo!==undefined)return admIdGo();
- if(d.admauc!==undefined){try{const r=(await admCall('auc')).result;AUC=null;ADMS=null;toast('Нових лотів: '+r.auction);adminSheet()}catch(e){}return}
+ if(d.admauc!==undefined){try{const r=(await admCall('auc'));AUC=null;ADMS=null;toast('Нових лотів: '+r.auction);adminSheet()}catch(e){}return}
  if(d.idmerge!==undefined){mergeSel=[];return mergeSheet()}
  if(d.mgs){if(busy)return;const k=mergeSel.indexOf(d.mgs);if(k>=0)mergeSel.splice(k,1);else if(mergeSel.length<3)mergeSel.push(d.mgs);const sc=$('sh').scrollTop;mergeSheet();$('sh').scrollTop=sc;return}
  if(d.idmergego!==undefined)return mergeGo();
@@ -1337,6 +1346,7 @@ document.addEventListener('click',async e=>{const t=e.target.closest('[data-boos
  if(d.negleave!==undefined)return negOp('leave');
  if(d.upt){upT=d.upt;upAN=60;const y=scrollY;render();scrollTo(0,y);return}
  if(d.upmore!==undefined){upAN+=60;const y=scrollY;render();scrollTo(0,y);return}
+ if(d.admokx!==undefined){ADMOK='';return adminSheet()}
  if(d.mkf){mkF=d.mkf;render();return}
  if(d.mks){mkS=d.mks;render();return}
  if(d.mkre!==undefined){MK=null;render();return}
