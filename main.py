@@ -841,7 +841,7 @@ ID_PAT = [  # (умова, зірок, назва) — береться найд
     ("tripleD", 300_000, "3 однакові цифри"), ("tripleL", 200_000, "3 однакові літери"),
     ("small", 120_000, "Номер до 10"), ("seq", 80_000, "Послідовність"), ("word", 60_000, "Слово"),
     ("num100", 25_000, "Номер до 100"), ("mirrorP", 12_000, "Дзеркальний"), ("mirror", 8_000, "Дзеркальний"),
-    ("pair", 3_000, "Пара"), ("digits", 2_500, "Тільки цифри"), ("letters", 2_000, "Тільки літери"),
+    ("pair", 5_000, "Пара"), ("digits", 4_000, "Тільки цифри"), ("letters", 3_500, "Тільки літери"),
 ]
 ID_GIFT_BASE = {(1, 1): 2_000_000, (2, 2): 2_500_000, (2, 1): 3_000_000, (3, 3): 4_000_000, (3, 1): 5_000_000, (4, 4): 5_000_000, (4, 1): 7_000_000}  # (скільки подарунків, скільки різних)
 ID_COLL_P = 0.2      # подарунок у ID: друге коло з 5 однакових, 1 з них покращений → 20%
@@ -867,7 +867,7 @@ def _id_pattern4(c):
 def _id_pattern(c):
     """→ (зірок, назва) за візерунком символів."""
     if len(c) == 4: return _id_pattern4(c)
-    best, lab = 500, ""
+    best, lab = 2000, "Короткий (3 символи)"
     def cand(v, n):
         nonlocal best, lab
         if v > best: best, lab = v, n
@@ -919,7 +919,7 @@ def id_tier(c, gs=None, gc=None):
 # Звідки береться ID: категорії з базовими шансами. Паки нічого не гарантують — лише множать шанси.
 ID_CATS = [("myth", .0003), ("triple", .0015), ("seq", .003), ("small", .003), ("word", .006), ("num100", .012),
            ("mirror", .04), ("pair", .08), ("digits", .2), ("letters", .25)]
-ID_GIFT_P = .00015     # шанс подарунка на кожен символ
+ID_GIFT_P = .0068     # ≈ 1 ID з 50 має подарунок     # шанс подарунка на кожен символ
 
 def _cat_code4(cat):
     L, D = "ABCDEFGHIJKLMNOPQRSTUVWXYZ", "0123456789"
@@ -938,7 +938,7 @@ def _cat_code4(cat):
     if cat == "letters": return "".join(random.choices(L, k=4))
     return "".join(random.choices(L + D, k=4))
 
-ID_LEN4_P = 0.15   # шанс, що ID вийде з 4 символів
+ID_LEN4_P = 0.88   # зазвичай ID з 4 символів; з 3 — рідкість (12%)
 
 def _cat_code(cat, n=3):
     if n == 4: return _cat_code4(cat)
@@ -978,6 +978,7 @@ def mk_idcode(sm=1.0, boost=None):
         else: out.append(ch)
     return "".join(out), 0
 
+ID_BULK = {5: .95, 10: .9, 15: .85}   # знижка за кількість
 ID_REROLL = 3000   # ціна перекруту одного символу ID
 ID_PACKS = [  # паки для ID: лише підвищені шанси, нічого не гарантовано. Ціна рахується сама (чесна цінність +15%)
     {"k": "basic",  "name": "Звичайний",   "color": "#8e9bb5", "b": {},                                   "desc": "Звичайні шанси"},
@@ -1006,8 +1007,8 @@ def price_id_packs():
         tot = sum(w for _, w in ws) + mix
         ev = (sum(w * ev_cat[c] for c, w in ws) + mix * ev_cat["mix"]) / tot
         gp = ID_GIFT_P * bo.get("gift", 1); pg = 1 - (1 - gp) ** 3
-        ev = ev * (1 - pg) + pg * ID_GIFT_BASE[(1, 1)] * (1 + 4 * ID_COLL_P)
-        pk["price"] = max(500, int(round(ev * 1.15 / 500) * 500))
+        ev = ev * (1 - pg) * 1.15 + pg * 450_000          # подарунки в ID — щедрий бонус (пак не дорожчає в рази)
+        pk["price"] = max(500, int(round(ev / 500) * 500))
 
 def mk_idcode_kind(kind="basic", pref=""):
     if kind == "lucky": return max((mk_idcode() for _ in range(3)), key=lambda x: id_score(x[0])[0])
@@ -1980,11 +1981,11 @@ def action(name, b, user):
         if len(nk) < 2: raise GameError("Нікнейм — від 2 до 20 символів")
         u["nick"] = nk
     elif name == "buy_id":
-        n = max(1, min(10, int(b.get("n", 1) or 1)))
+        n = max(1, min(15, int(b.get("n", 1) or 1)))
         pk = next((x for x in ID_PACKS if x["k"] == b.get("kind", "basic")), ID_PACKS[0])
         pref = str(b.get("pref", ""))[:1].upper()
         if pk["k"] == "pick" and (not pref or pref not in "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"): raise GameError("Обери символ")
-        pay(pk["price"] * n); new = [{"u": secrets.token_hex(5), "packed": True, "kind": pk["k"], "pref": pref, "pk": pk["name"]} for _ in range(n)]
+        pay(int(pk["price"] * n * ID_BULK.get(n, 1))); new = [{"u": secrets.token_hex(5), "packed": True, "kind": pk["k"], "pref": pref, "pk": pk["name"]} for _ in range(n)]
         u["ids"].extend(new); res["id"] = new[0]; res["ids"] = new; stat("ids", n)
     elif name == "unpack_all":
         out = []
@@ -2266,7 +2267,7 @@ def meta(user=""):
         inv = {x["g"] for x in (kv_get(pkey(user)) or {}).get("inv", [])}
         extra = [{"id": gid, "name": ALL[gid]["name"], "price": ALL[gid]["price"], "limited": False, "ok": [],
                   "models": ALL[gid]["models"], "pats": ALL[gid]["pats"]} for gid in inv if gid in ALL and gid not in GIFTS]
-        return {"gifts": gifts, "extra": extra, "names": names, "cases": CASES, "backdrops": BACKDROPS, "mystery": MYSTERY, "wheel": WHEEL_SEG, "gwheels": GWHEELS, "id_packs": ID_PACKS, "id_reroll": ID_REROLL, "req_amounts": REQ_AMOUNTS,
+        return {"gifts": gifts, "extra": extra, "names": names, "cases": CASES, "backdrops": BACKDROPS, "mystery": MYSTERY, "wheel": WHEEL_SEG, "gwheels": GWHEELS, "id_packs": ID_PACKS, "id_bulk": ID_BULK, "id_reroll": ID_REROLL, "req_amounts": REQ_AMOUNTS,
                 "sell": SELL_RATE, "id_price": ID_PRICE, "id_tiers": ID_TIERS, "edge": UP_EDGE, "max": UP_MAX, "improve": IMPROVE_RATE,
                 "check": {"done": CHECK["done"], "total": CHECK["total"], "running": CHECK["running"]}}
 
