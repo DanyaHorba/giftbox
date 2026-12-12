@@ -350,11 +350,11 @@ def build_gwheels():
     return out
 
 def mystery_roll(P):
-    r = random.random()
-    if r < .01: return {"kind": "stars", "n": P * 8, "jack": True}
-    if r < .42: return {"kind": "stars", "n": int(round(P * random.uniform(.25, .8) / 10) * 10)}
-    if r < .92: g = gift_near(P * .3, P * 1.4); return {"kind": "gift", "g": g["id"], "coll": random.random() < .04}
-    g = gift_near(P * 1.5, P * 6); return {"kind": "gift", "g": g["id"], "coll": random.random() < .3, "rare": True}
+    r = random.random()   # шанси підкручені на користь гравця: джекпот 3%, рідкісне 22%
+    if r < .03: return {"kind": "stars", "n": P * 8, "jack": True}
+    if r < .33: return {"kind": "stars", "n": int(round(P * random.uniform(.4, .9) / 10) * 10)}
+    if r < .78: g = gift_near(P * .4, P * 1.5); return {"kind": "gift", "g": g["id"], "coll": random.random() < .10}
+    g = gift_near(P * 1.5, P * 6); return {"kind": "gift", "g": g["id"], "coll": random.random() < .4, "rare": True}
 
 def consolation(V):
     """Міні-пак після невдалого апгрейду: може бути подарунок, зірки або порожньо."""
@@ -1105,6 +1105,222 @@ def bot_loop():
                             except Exception: pass
             except Exception as e: print("  бот:", e)
 
+# ---------------- Продаж боту-покупцю (переговори) ----------------
+# Бот-покупець ставить питання про твій подарунок. Правильні відповіді піднімають його ДОВІРУ, брехня й ухиляння — знижують.
+# Від довіри залежить, скільки він готовий заплатити: від ×0,6 до ×1,5 цінності.
+import difflib
+NEG_PERSONAS = [
+    {"n": "Колекціонер Макс", "e": "🧐", "like": "blk",  "gen": 1.10, "harsh": 1.0, "hi": "Привіт! Я збираю тільки найкраще."},
+    {"n": "Скептик Олег",     "e": "🤨", "like": None,   "gen": 1.00, "harsh": 1.6, "hi": "Ну показуй, тільки без казок."},
+    {"n": "Багатій Арсеній",  "e": "🤑", "like": None,   "gen": 1.25, "harsh": 0.8, "hi": "Грошей у мене багато, але дурнем я не є."},
+    {"n": "Номерна Аліна",    "e": "🔢", "like": "nr",   "gen": 1.08, "harsh": 1.0, "hi": "Я фанатка гарних номерів!"},
+    {"n": "Мама Монохрому",   "e": "🎨", "like": "mono", "gen": 1.08, "harsh": 1.0, "hi": "Обожнюю, коли подарунок і фон одного кольору."},
+    {"n": "Торгаш Вітьок",    "e": "😏", "like": None,   "gen": 0.92, "harsh": 1.1, "hi": "Здоров. Торгуватись будемо?"},
+    {"n": "Школяр Тимур",     "e": "🧒", "like": None,   "gen": 0.95, "harsh": 0.7, "hi": "Привіт, я тільки почав збирати подарунки 😅"},
+    {"n": "Бабця Галя",       "e": "👵", "like": "basic","gen": 1.05, "harsh": 0.6, "hi": "Добрий день, дитино. Що там у тебе гарненьке?"},
+]
+YES = ("так", "да", "ага", "yes", "yep", "звісно", "конечно", "звичайно", "+", "є", "угу")
+NO = ("ні", "нет", "не", "no", "неа", "нема", "немає")
+
+def _norm(t): return re.sub(r"[^\w%#.,◇ ]+", " ", (t or "").lower()).strip()
+def _yn(t):
+    w = set(_norm(t).replace(",", " ").split())
+    if w & set(YES): return True
+    if w & set(NO): return False
+    return None
+def _has_name(t, name):
+    t, n = _norm(t), _norm(name)
+    if not n: return False
+    if n in t: return True
+    words = [x for x in t.split() if len(x) >= 3]; parts = [x for x in n.split() if len(x) >= 3] or [n]
+    hit = sum(1 for pp in parts if any(difflib.SequenceMatcher(None, pp, w).ratio() >= .78 for w in words))
+    return hit >= max(1, (len(parts) + 1) // 2)
+def _nums(t): return [float(x.replace(",", ".")) for x in re.findall(r"\d+(?:[.,]\d+)?", t or "")]
+
+def neg_facts(it):
+    g = ALL[it["g"]]; c = it.get("c"); f = {"name": g["name"], "coll": bool(c), "value": value(it), "limited": bool(g.get("limited")), "price0": g["price"]}
+    if c:
+        tot = sum(g["models"][i]["w"] for i in (g.get("ok") or range(len(g["models"])))) or 1
+        f.update(model=g["models"][c["m"]]["n"], mpct=round(g["models"][c["m"]]["w"] / tot * 100, 1), bd=BACKDROPS[c["b"]][0],
+                 bpct=round(BACKDROPS[c["b"]][4] / 10, 1), sym=g["pats"][c["s"]]["n"] if c["s"] < len(g["pats"]) else "", code=c.get("code", ""),
+                 nr=bool(c.get("nr")), nrl=c.get("nr") or "", blk=bool(c.get("blk")), mono=bool(c.get("mono")))
+    return f
+
+def neg_questions(f, per):
+    """Набір питань під конкретний подарунок. Кожне: (ключ, текст)."""
+    q = []
+    if f["coll"]:
+        q += [("model", random.choice(["Яка в нього модель?", "Як називається модель?", "Модель яка? Назви точно."])),
+              ("bd", random.choice(["А фон який?", "Якого він кольору фону? Як фон називається?", "Назви фон."])),
+              ("sym", random.choice(["Який символ на фоні?", "Що за візерунок там? Як символ називається?"])),
+              ("code", random.choice(["Який у нього номер тиражу?", "Номер який? Скажи цифри/букви після #.", "Що за номер?"])),
+              ("mpct", random.choice(["Наскільки рідкісна модель? Скільки відсотків?", "Який шанс у цієї моделі, у %?"])),
+              ("blk", random.choice(["Фон чорний?", "Він на чорному фоні?"])),
+              ("mono", random.choice(["Це монохром? Колір моделі як у фону?", "Монохром чи ні?"])),
+              ("why", random.choice(["Що в ньому найкрутіше?", "Чому я маю купити саме його?", "Чим він кращий за інші?"])),
+              ("val", random.choice(["Скільки він реально коштує, на твою думку?", "Яка його справжня цінність у зірках?"]))]
+        if per["like"] == "nr" or f["nr"]: q.append(("nrq", "Номер гарний? Чим саме?"))
+    else:
+        q += [("name", random.choice(["Як він називається?", "Що це за подарунок, назва?"])),
+              ("collq", "Він колекційний чи звичайний?"),
+              ("lim", "Він лімітований?"),
+              ("p0", random.choice(["Скільки він коштував у магазині?", "А нова ціна в магазині яка?"])),
+              ("why", random.choice(["Навіщо мені звичайний подарунок?", "Що в ньому прикольного?"]))]
+    q += [("why2", random.choice(["А навіщо продаєш?", "Чому сам не залишиш?", "Він не битий? 😄 Чому продаєш?"])),
+          ("disc", random.choice(["Знижку даси?", "А дешевше можна?", "Скинеш трохи ціну?"]))]
+    random.shuffle(q)
+    core = [x for x in q if x[0] in ("model", "bd", "code", "name")]
+    rest = [x for x in q if x not in core]
+    n = random.randint(4, 6)
+    return (core[:2] + rest)[:n]
+
+def neg_check(key, ans, f, per):
+    """→ (зміна довіри, відповідь бота)."""
+    t = ans or ""; yn = _yn(t); nums = _nums(t); H = per["harsh"]
+    good = lambda d, m: (d, m); bad = lambda d, m: (-round(d * H), m)
+    if len(_norm(t)) < 1: return bad(10, "Мовчиш? Підозріло 🤔")
+    if key == "model":
+        return good(15, "Ага, точно, "+f["model"]+". 👍") if _has_name(t, f["model"]) else bad(20, "Щось не схоже. Модель там інша 😒")
+    if key == "bd":
+        return good(12, "Так, "+f["bd"]+" — бачу.") if _has_name(t, f["bd"]) else bad(18, "Хм, фон інший. Ти взагалі дивився?")
+    if key == "sym":
+        return good(10, "Точно, "+f["sym"]+".") if f["sym"] and _has_name(t, f["sym"]) else bad(12, "Не той символ…")
+    if key == "code":
+        c = f["code"].replace("◇", ""); ok = c and re.sub(r"[^0-9a-z]", "", t.lower()).find(c.lower()) >= 0
+        return good(12, "#"+f["code"]+", записав.") if ok else bad(15, "Номер не той. Перевір ще раз 🤨")
+    if key == "mpct":
+        if not nums: return bad(8, "Цифру скажи, у відсотках.")
+        x = nums[0]; ok = abs(x - f["mpct"]) <= max(0.6, f["mpct"] * .35)
+        if ok: return good(14 + (8 if f["mpct"] <= 1.5 else 0), "О, "+str(f["mpct"]).replace(".", ",")+"% — рідкісна!" if f["mpct"] <= 2 else "Так, десь так.")
+        return bad(15 if x < f["mpct"] else 8, "Неправда, там "+("більше" if x < f["mpct"] else "менше")+". Не обманюй 😠" if x < f["mpct"] else "Скромничаєш 😄 Там рідше.")
+    if key in ("blk", "mono"):
+        truth = f[key]
+        if yn is None: return bad(6, "Так чи ні?")
+        if yn == truth:
+            bonus = 12 if truth else 6
+            if truth and per["like"] == key: bonus += 18
+            return good(bonus, ("Вау, це я люблю! 😍" if truth and per["like"] == key else "Ок, чесно.") if truth else "Ок, дякую за чесність.")
+        return bad(25, "Брешеш! Я ж бачу 😡")
+    if key == "nrq":
+        if not f["nr"]: return (good(4, "Ну, звичайний номер, ок.") if yn is False or "звич" in t.lower() else bad(10, "Та звичайний він 🙄"))
+        return good(12 + (12 if per["like"] == "nr" else 0), "Так, "+f["nrl"].lower()+" — кайф! 🔥")
+    if key == "why":
+        pts = 0; hit = []
+        if f["coll"]:
+            for k, nm in (("model", "модель"), ("bd", "фон"), ("sym", "символ")):
+                if f.get(k) and _has_name(t, f[k]): pts += 6; hit.append(nm)
+            lo = t.lower()
+            if any(w in lo for w in ("чорн", "black", "onyx")): pts += 10 if f["blk"] else -15
+            if "моно" in lo: pts += 10 if f["mono"] else -15
+            if any(w in lo for w in ("рідк", "rare", "редк")): pts += 6 if f["mpct"] <= 2 or f["bpct"] <= 1.5 else -6
+            if f["code"] and f["code"].lower() in lo.replace("#", ""): pts += 5
+        else:
+            if _has_name(t, f["name"]): pts += 6
+            if "лімі" in t.lower(): pts += 8 if f["limited"] else -10
+        if len(_norm(t)) > 40: pts += 3
+        if pts <= 0: return (pts - 6, "Це все? Не переконав 😐")
+        return (min(30, pts), "Звучить переконливо 👌" if pts >= 15 else "Ну, щось у цьому є.")
+    if key == "val":
+        if not nums: return bad(6, "Число скажи.")
+        x = nums[0] * (1000 if re.search(r"\d\s*[kк]\b", t.lower()) else 1); v = f["value"]
+        if abs(x - v) <= v * .3: return good(12, "Так, приблизно стільки й коштує.")
+        return bad(12 if x > v else 4, "Ти завищуєш 🙄" if x > v else "Ти себе недооцінюєш 😄")
+    if key == "name":
+        return good(10, "А, "+f["name"]+". Ок.") if _has_name(t, f["name"]) else bad(15, "Це не він 🤨")
+    if key == "collq":
+        lo = t.lower(); said_c = "колекц" in lo and "не колекц" not in lo; said_b = "звич" in lo or "не колекц" in lo
+        if said_b: return good(10, "Чесно. Поважаю.")
+        if said_c: return bad(25, "Який колекційний?! Він звичайний 😡")
+        return bad(5, "Не зрозумів…")
+    if key == "lim":
+        if yn is None: return bad(5, "Так чи ні?")
+        return good(8, "Ок.") if yn == f["limited"] else bad(15, "Неправда.")
+    if key == "p0":
+        if not nums: return bad(5, "Скільки? Число.")
+        return good(10, "Так, ціна така.") if abs(nums[0] - f["price0"]) <= f["price0"] * .25 else bad(10, "Ні, в магазині інша ціна.")
+    if key == "why2":
+        return good(3 if len(_norm(t)) > 6 else 0, random.choice(["Зрозумів.", "Ок, буває.", "Ясно 👌"]))
+    if key == "disc":
+        if yn is True: return (8, "О, люблю таких продавців! 😊")
+        if yn is False: return (-2, "Жорстко. Ну гаразд.")
+        return (0, "Ну подумаєш.")
+    return (0, "Ок.")
+
+def neg_will(sess):
+    f = sess["f"]; per = NEG_PERSONAS[sess["p"]]
+    k = (0.6 + sess["trust"] / 100 * 0.9) * per["gen"]
+    if per["like"] == "basic" and not f["coll"]: k *= 1.1
+    return max(1, int(f["value"] * k))
+
+def neg_view(sess, extra=None):
+    per = NEG_PERSONAS[sess["p"]]
+    return {"msgs": sess["log"], "trust": sess["trust"], "phase": sess["phase"], "offer": sess.get("offer"), "price": sess.get("price"),
+            "who": per["n"], "emoji": per["e"], "item": sess["item"], "qn": sess["qi"], "qt": len(sess["qs"]), "left": sess.get("left", 0), **(extra or {})}
+
+NEG_PER_HOUR = 8
+
+def neg_action(op, b, u):
+    s = u.get("neg")
+    if op == "start":
+        it = next((x for x in u["inv"] if x["u"] == b.get("item")), None)
+        if not it: raise GameError("Подарунка немає")
+        hist = [t for t in u.get("neg_h", []) if time.time() - t < 3600]
+        if len(hist) >= NEG_PER_HOUR: raise GameError(f"Покупці втомились 😅 Не більше {NEG_PER_HOUR} угод на годину")
+        pi = random.randrange(len(NEG_PERSONAS)); per = NEG_PERSONAS[pi]; f = neg_facts(it)
+        s = {"item": it["u"], "p": pi, "f": f, "trust": 50, "phase": "price", "qs": neg_questions(f, per), "qi": 0, "left": 2,
+             "log": [{"b": 1, "t": per["hi"]}, {"b": 1, "t": f"Бачу в тебе {f['name']}" + (" #" + f["code"].replace("◇", "🎁") if f.get("code") else "") + ". За скільки зірок продаєш?"}]}
+        u["neg"] = s; return neg_view(s)
+    if not s: raise GameError("Розмову завершено")
+    if not any(x["u"] == s["item"] for x in u["inv"]): u.pop("neg", None); raise GameError("Подарунка вже немає")
+    per = NEG_PERSONAS[s["p"]]; f = s["f"]; say = lambda t: s["log"].append({"b": 1, "t": t})
+    if op == "leave":
+        s["log"].append({"b": 0, "t": "Ні, дякую 👋"}); say("Ну, як знаєш. Бувай!"); s["phase"] = "end"; u.pop("neg", None); return neg_view(s, {"done": True})
+    if op == "say":
+        txt = str(b.get("text") or "").strip()[:300]
+        if not txt: raise GameError("Напиши відповідь")
+        s["log"].append({"b": 0, "t": txt})
+        if s["phase"] == "price":
+            n = _nums(txt)
+            if not n: say("Назви ціну числом, наприклад 5000."); return neg_view(s)
+            pr = int(n[0] * (1000 if re.search(r"\d\s*[kк]\b", txt.lower()) else 1)); s["price"] = max(1, pr); v = f["value"]
+            if pr > v * 3: s["trust"] -= 15; say(random.choice(["Скільки?! 😂 Губу закатай.", "Ого, ти серйозно? Ну давай подивимось…"]))
+            elif pr <= v * .8: s["trust"] += 5; say("Хм, недорого. Підозріло… Але давай поговоримо.")
+            else: say(random.choice(["Ну, подивимось, чи він того вартий.", "Добре. Тоді кілька питань.", "Окей, розкажи мені про нього."]))
+            s["phase"] = "ask"; say(s["qs"][0][1]); return neg_view(s)
+        if s["phase"] == "ask":
+            key = s["qs"][s["qi"]][0]; d, msg = neg_check(key, txt, f, per)
+            s["trust"] = max(0, min(100, s["trust"] + d)); say(msg); s["qi"] += 1
+            if s["trust"] <= 10:
+                say("Все, я тобі не вірю. Бувай 👋"); s["phase"] = "end"; u.pop("neg", None); u.setdefault("neg_h", []).append(time.time()); return neg_view(s, {"done": True})
+            if s["qi"] < len(s["qs"]): say(s["qs"][s["qi"]][1]); return neg_view(s)
+            return neg_decide(s, u)
+        if s["phase"] == "haggle":
+            n = _nums(txt)
+            if not n: say("Назви нову ціну числом або тисни «Згоден»."); return neg_view(s)
+            s["price"] = int(n[0] * (1000 if re.search(r"\d\s*[kк]\b", txt.lower()) else 1)); s["left"] -= 1
+            return neg_decide(s, u)
+    if op == "accept" and s["phase"] == "haggle" and s.get("offer"):
+        s["log"].append({"b": 0, "t": f"Згоден на {fmtn(s['offer'])} ⭐"}); s["price"] = s["offer"]; return neg_sell(s, u, s["offer"])
+    raise GameError("Не та дія")
+
+def neg_decide(s, u):
+    will = neg_will(s); say = lambda t: s["log"].append({"b": 1, "t": t})
+    if s["price"] <= will: return neg_sell(s, u, s["price"])
+    if s["left"] < 0 or (s["phase"] == "haggle" and s["price"] > will * 1.6):
+        say("Ні, це забагато. Я пас 👋"); s["phase"] = "end"; u.pop("neg", None); u.setdefault("neg_h", []).append(time.time()); return neg_view(s, {"done": True})
+    off = int(will * random.uniform(.88, .97)) if s["phase"] == "ask" else int(min(will, (s.get("offer") or will) * 1.06))
+    s["offer"] = max(1, off); s["phase"] = "haggle"
+    say(random.choice([f"Чесно — більше {fmtn(off)} ⭐ не дам.", f"Можу {fmtn(off)} ⭐, і то по-доброму.", f"Моя ціна — {fmtn(off)} ⭐. Береш?"]) +
+        (f" (довіра {s['trust']}%)" if s["trust"] < 40 else ""))
+    return neg_view(s)
+
+def neg_sell(s, u, price):
+    it = next(x for x in u["inv"] if x["u"] == s["item"])
+    u["inv"].remove(it); u["bal"] += price; s["phase"] = "end"; u.pop("neg", None); u.setdefault("neg_h", []).append(time.time())
+    u["neg_h"] = u["neg_h"][-30:]; u["st"]["neg"] = u["st"].get("neg", 0) + 1
+    s["log"].append({"b": 1, "t": random.choice(["Домовились! 🤝 Тримай зірки.", "Беру! Приємно мати справу 😎", "Угода! 🤝"])})
+    return neg_view(s, {"done": True, "sold": True, "got": price, "value": s["f"]["value"]})
+
 def admin_op(op, b, me, u_me):
     """Усі дії адміна. `to` — логін гравця (порожньо = ти сам)."""
     accs = kv_get("accounts") or {}
@@ -1374,6 +1590,8 @@ def action(name, b, user):
         u["req_pending"] = {"id": r["id"], "n": n}; u["req_last"] = time.time()
         threading.Thread(target=tg_notify_req, args=(r,), daemon=True).start()
         res = {"req": r}
+    elif name == "neg":   # продаж боту-покупцю
+        res = neg_action(b.get("op"), b, u)
     elif name == "market":   # маркетплейс гравців
         m = kv_get("market") or {"lots": []}
         res = {"lots": [x for x in m["lots"] if x["it"]["g"] in ALL], "me": user, "fee": MARKET_FEE}
@@ -1409,12 +1627,23 @@ def action(name, b, user):
         it = new_item(lot["g"], finish_coll(lot["g"], lot["c"])); u["inv"].append(it); stat("auc")
         res = {"item": it}
     elif name == "upgrade":
-        it, t = find(b.get("item")), GIFTS.get(b.get("tgt"))
-        if not t or t["price"] <= value(it): raise GameError("Неможливий апгрейд")
-        ch = min(UP_MAX, value(it) / t["price"] * UP_EDGE)
+        it = find(b.get("item")); tg = str(b.get("tgt") or ""); lot = None
+        if tg.startswith("lot:"):   # ціль — лот з аукціону (уже покращений подарунок)
+            a = auction_lots(); lot = next((x for x in a["lots"] if x["id"] == tg[4:]), None)
+            if not lot: raise GameError("Цей лот уже купили")
+            tprice = lot["price"]
+        else:
+            t = GIFTS.get(tg)
+            if not t: raise GameError("Неможливий апгрейд")
+            tprice = t["price"]
+        if tprice <= value(it): raise GameError("Неможливий апгрейд")
+        ch = min(UP_MAX, value(it) / tprice * UP_EDGE)
         u["inv"].remove(it); ok = random.random() < ch
         res = {"ok": ok, "chance": ch}; stat("up_ok" if ok else "up_fail")
-        if ok:
+        if ok and lot:
+            a["lots"].remove(lot); a["bought"] = a.get("bought", 0) + 1; kv_set("auction", a)
+            ni = new_item(lot["g"], finish_coll(lot["g"], lot["c"])); u["inv"].append(ni); res["item"] = ni; res["lot"] = lot["id"]
+        elif ok:
             ni = new_item(t["id"]); u["inv"].append(ni); res["item"] = ni
         else:
             cb = consolation(value(it))
