@@ -992,11 +992,20 @@ let pollT=0;setInterval(async()=>{if(document.hidden||busy||!S)return;const now=
  if((had&&!S.req)||S.bal!==b0){const el=$('bal');if(el){el.classList.remove('bump');void el.offsetWidth;el.classList.add('bump')}if(tab==='mine'&&!document.querySelector('#ov:not([hidden])')&&!SELM){const y=scrollY;render();scrollTo(0,y)}}},1000);
 
 let NEG=null,NEGIT=null,NEGSP=0,TTS=true;try{TTS=localStorage.getItem('tts')!=='0'}catch(e){}
-// Озвучка ботів: голос браузера (Web Speech). У кожного покупця свій тембр і швидкість.
-const VOICE={'Сєва':[.95,.92],'Колекціонер Макс':[.9,1],'Скептик Олег':[.7,.95],'Багатій Арсеній':[.6,.9],'Номерна Аліна':[1.4,1.08],'Мама Монохрому':[1.25,1],'Торгаш Вітьок':[.85,1.15],'Школяр Тимур':[1.6,1.12],'Бабця Галя':[1.15,.82]};
-function pickVoice(){const vs=(window.speechSynthesis&&speechSynthesis.getVoices())||[];return vs.find(v=>/^uk/i.test(v.lang))||vs.find(v=>/^ru/i.test(v.lang))||null}
-function speak(texts,who){if(!TTS||!window.speechSynthesis||!texts.length)return;const v=pickVoice(),[pi,ra]=VOICE[who]||[1,1];
- texts.forEach(t=>{const u=new SpeechSynthesisUtterance(t.replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}️]/gu,'').replace(/⭐/g,' зірок').trim());if(v){u.voice=v;u.lang=v.lang}else u.lang='uk-UA';u.pitch=pi;u.rate=ra;speechSynthesis.speak(u)})}
+// Озвучка ботів: спершу живий голос Gemini (сервер /tts, з кешем), якщо недоступно — найкращий голос браузера.
+const VOICE={'Сєва':[1.02,1],'Колекціонер Макс':[.98,1],'Скептик Олег':[.95,1.02],'Багатій Арсеній':[.92,.97],'Номерна Аліна':[1.12,1.05],'Мама Монохрому':[1.06,1],'Торгаш Вітьок':[1,1.1],'Школяр Тимур':[1.18,1.08],'Бабця Галя':[1.05,.93]};
+let SRVTTS=true,TTSQ=[],TTSBUSY=false,TTSAUD=null;
+function cleanT(t){return String(t||'').replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}️]/gu,'').replace(/⭐/g,' зірок').replace(/\s+/g,' ').trim()}
+function pickVoice(){const vs=(window.speechSynthesis&&speechSynthesis.getVoices())||[];const good=/natural|neural|online|google|premium|enhanced|siri|polina|ostap|svetlana|dmitry|milena|yuri/i;
+ for(const re of [/^uk/i,/^ru/i]){const L=vs.filter(v=>re.test(v.lang));const g=L.find(v=>good.test(v.name));if(g)return g;if(L.length)return L[0]}return null}
+function browserSay(t,who){return new Promise(res=>{try{if(!window.speechSynthesis)return res();const v=pickVoice(),[pi,ra]=VOICE[who]||[1,1];const u=new SpeechSynthesisUtterance(t);
+ if(v){u.voice=v;u.lang=v.lang}else u.lang='uk-UA';u.pitch=pi;u.rate=ra;u.onend=u.onerror=()=>res();speechSynthesis.speak(u);setTimeout(res,Math.min(20000,600+t.length*90))}catch(e){res()}})}
+async function srvSay(t,who){if(!SRVTTS)return false;try{const r=await fetch('/tts',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({t,who})});
+ if(r.status!==200){if(r.headers.get('X-TTS')==='nokey')SRVTTS=false;return false}const url=URL.createObjectURL(await r.blob());
+ return await new Promise(res=>{const a=new Audio(url);TTSAUD=a;a.onended=()=>{URL.revokeObjectURL(url);res(true)};a.onerror=()=>res(false);a.play().catch(()=>res(false))})}catch(e){return false}}
+async function ttsPump(){if(TTSBUSY)return;TTSBUSY=true;while(TTSQ.length&&TTS){const [t,who]=TTSQ.shift();if(!(await srvSay(t,who)))await browserSay(t,who)}TTSBUSY=false}
+function ttsStop(){TTSQ=[];try{TTSAUD&&TTSAUD.pause()}catch(e){}try{speechSynthesis.cancel()}catch(e){}}
+function speak(texts,who){if(!TTS||!texts.length)return;texts.map(cleanT).filter(Boolean).forEach(t=>TTSQ.push([t,who]));ttsPump()}
 try{speechSynthesis.onvoiceschanged=()=>{}}catch(e){}
 function negRender(){const n=NEG;if(!n)return;window._neg=n;{const fresh=n.msgs.slice(NEGSP).filter(m=>m.b).map(m=>m.t);NEGSP=n.msgs.length;speak(fresh,n.who)}const it=NEGIT||IT(n.item)||{u:n.item,g:'',c:null},tr=n.trust,tc=tr>=70?'#34c759':tr>=40?'#ffb020':'#ff3b30';
  const head='<div class="ngh"><div class="nga">'+n.emoji+'</div><div class="ngw"><b>'+esc(n.who)+(n.ai?' <span class="ngai">ШІ</span>':'')+' <button class="ngspk" data-tts>'+(TTS?'🔊':'🔇')+'</button></b><div class="ngt"><span>Довіра</span><div class="ngbar"><i style="width:'+tr+'%;background:'+tc+'"></i></div><b style="color:'+tc+'">'+tr+'%</b></div>'+(n.phase!=='end'?'<div class="ngfool">🎭 Шанс обдурити: <b>'+Math.round(n.fool*100)+'%</b>'+(n.fooled?' · обдурено: '+n.fooled:'')+'</div>':(n.fooled?'<div class="ngfool">🎭 Обдурено: '+n.fooled+' раз</div>':''))+'</div></div>'+
@@ -1020,7 +1029,7 @@ let OFSEEN={};setInterval(()=>{const o=S&&S.offer;let el=$('offer');if(!o){el&&e
  const p=o.prof||{},[a,c]=(p.grad||'#5b8def,#9b72cb').split(','),av=p.photo?'<i class="av lg" style="background:#333 url('+p.photo+') center/cover"></i>':'<i class="av lg" style="background:linear-gradient(135deg,'+a+','+c+')">'+(p.emoji||esc(o.name.slice(-2)))+'</i>';
  const it={u:o.item,g:o.g,c:o.c},v=val(it),d=o.price-v;
  el.innerHTML='<div class="ofh">'+av+'<div><b>'+esc(o.name)+'</b><span>'+esc(o.msg)+'</span></div></div><div class="ofi">'+IMG(png(it))+'<div><b>'+esc(G(o.g).name)+(o.c?' #'+esc(sn(o.c)):'')+'</b><span>Пропонує <b class="ofp">'+fmt(o.price)+' ⭐</b> · цінність '+fmt(v)+(d>0?' <em class="up">+'+Math.round(d/v*100)+'%</em>':'')+'</span></div></div><div class="admrow"><button class="big" data-ofok="'+o.id+'">Продати</button><button class="big alt" data-ofno="'+o.id+'">Ні</button></div>';
- el.className='show';note('success');try{if(TTS&&window.speechSynthesis){const u2=new SpeechSynthesisUtterance(o.msg.replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}️]/gu,''));u2.lang='uk-UA';speechSynthesis.speak(u2)}}catch(e){}},1000);
+ el.className='show';note('success');speak([o.msg],o.who||o.name||'');},1000);
 async function ofAns(id,ok){const el=$('offer');try{const r=await call(ok?'offer_ok':'offer_no',{id});if(ok){toast('Продано за '+fmt(r.got)+' ⭐ 🤝');note('success');confetti(['#ffc531','#34c759','#fff'],120)}}catch(e){}el&&el.remove();OFSHOWN='';if(tab==='mine'){const y=scrollY;render();scrollTo(0,y)}}
 let mergeSel=[];
 function mergeSheet(){const L=(S.ids||[]).filter(x=>!x.packed).sort((a,b)=>(b.v||0)-(a.v||0));mergeSel=mergeSel.filter(u=>L.find(x=>x.u===u));const V=mergeSel.reduce((a,u)=>a+(L.find(x=>x.u===u).v||0),0);
@@ -1118,7 +1127,7 @@ function adminSheet(){if(!ADM){sheet('<div style="font-size:52px">🔐</div><h3>
      '<input id="admser" class="admin-in" maxlength="3" placeholder="Номер (напр. 777, AAA) — порожньо = випадковий" value="'+esc(o.serial)+'"><div class="admrow"><label class="admchk"><input type="checkbox" id="admblk"'+(o.black?' checked':'')+'> Чорний фон</label><label class="admchk"><input type="checkbox" id="admmono"'+(o.mono?' checked':'')+'> Монохром</label></div>'}
    h+='<button class="big" data-admgive>🎁 Видати</button>'}}
  else if(ADMT==='id'){const I=ADMI;h=admWho()+'<div class="sub" style="text-align:left">1–3 символи: латинські літери, цифри або <b>*</b> — анімований подарунок. Напр. <b>7</b>, <b>AA</b>, <b>***</b>, <b>7*7</b>, <b>*</b>.</div><input id="admidc" class="admin-in admidc" maxlength="3" placeholder="Напр. *** або 777" value="'+esc(I.code)+'">'+
-   '<div class="sub" style="text-align:left">Подарунки для * (по черзі; якщо обрано один — він на всіх; не обрано — випадкові):</div><div class="admsel">'+(I.gs.length?I.gs.map((g,k)=>'<button data-admgsx="'+k+'">'+IMG('/f/op/'+g+'.png')+'✕</button>').join(''):'<span class="sub">не обрано</span>')+'</div><input id="admiq" class="admin-in" placeholder="Пошук подарунка…" value="'+esc(I.q)+'">'+giftPick(I.q,I.gs,'data-admgs')+
+   '<div class="sub" style="text-align:left">Подарунки для * (по черзі; можна тиснути той самий кілька разів — буде 2–3 однакові; якщо обрано один — він на всіх):</div><div class="admsel">'+(I.gs.length?I.gs.map((g,k)=>'<button data-admgsx="'+k+'">'+IMG('/f/op/'+g+'.png')+'✕</button>').join(''):'<span class="sub">не обрано</span>')+'</div><input id="admiq" class="admin-in" placeholder="Пошук подарунка…" value="'+esc(I.q)+'">'+giftPick(I.q,I.gs,'data-admgs')+
    '<label class="admchk" style="margin:8px 0"><input type="checkbox" id="admact"'+(I.active?' checked':'')+'> Одразу поставити як ID профілю</label><button class="big" data-admidgo>🆔 Видати ID</button>'}
  else{const st=ADMS;h='<div class="admstats">'+(st?[['🤖 ШІ покупців',st.ai?'увімкнено ('+st.ai+')':'вимкнено (немає GEMINI_API_KEY)'],['👥 Акаунтів',st.accounts],['🎁 Колекцій у грі',st.gifts+' / '+st.all],['🔍 Перевірка',st.check.running?'йде: '+st.check.done+'/'+st.check.total:'готово'],['🔨 Лотів на аукціоні',st.auction],['🛒 Куплено лотів сьогодні',st.auc_bought]].map(([a,b])=>'<div><span>'+a+'</span><b>'+b+'</b></div>').join(''):'<div class="sub">Завантажую…</div>')+'</div>'+
    '<button class="big alt" data-admauc>🔨 Оновити лоти аукціону зараз</button><div class="h2" style="text-align:left">🧪 Тест анімацій</div><div class="sub" style="text-align:left">Сервер пробує завантажити анімацію кожного подарунка й моделі. Що не завантажилось — ховається з гри.</div><div id="atest" class="atest"></div><button class="big" data-atest>Запустити тест</button>';
@@ -1187,14 +1196,14 @@ async function spinWheel(){if(busy)return;const Ws=M.gwheels||[];if(!Ws.length)r
 let shm='shop',AUC=null,aucF='all',aucS='hi',aucN=60;
 function shSw(){return '<div class="gsw shsw"><button data-shm="shop" class="'+(shm==='shop'?'on':'')+'">🛍️ Магазин</button><button data-shm="auc" class="'+(shm==='auc'?'on':'')+'">🔨 Аукціон</button><button data-shm="mk" class="'+(shm==='mk'?'on':'')+'">🏪 Маркет</button></div>'}
 async function aucLoad(){try{AUC=await call('auction');AUC.t0=Date.now()}catch(e){AUC={lots:[],next:0,t0:Date.now()}}if(tab==='shop'&&shm==='auc')render()}
-const aucOk={all:()=>1,blk:x=>x.c.blk,mono:x=>x.c.mono,num:x=>x.c.nr,top:x=>x.price>=500000};
+const aucOk={all:()=>1,blk:x=>x.c.blk,mono:x=>x.c.mono,num:x=>x.c.nr,top:x=>x.price>=500000,prem:x=>!!x.prem};
 function aucHTML(){const head='<div class="chead"><b>Аукціон</b><span>Уже покращені круті подарунки: чорні фони, монохроми, рідкісні моделі й гарні номери. Найкращі — мільйони ⭐. Купив — лот зникає. Щодоби нові лоти.</span></div>';
  if(!AUC)return head+'<div class="sub">Завантажую лоти…</div>';
  const left=Math.max(0,AUC.next-Math.round((Date.now()-AUC.t0)/1000)),hh=Math.floor(left/3600),mm=Math.floor(left%3600/60);
  let l=AUC.lots.filter(aucOk[aucF]);l.sort((a,b)=>aucS==='hi'?b.price-a.price:a.price-b.price);
  const f=(k,t,n)=>'<button data-aucf="'+k+'" class="'+(aucF===k?'on':'')+'">'+t+' · '+n+'</button>';
  return head+'<div class="aucbar"><span>🔨 Лотів: <b>'+AUC.lots.length+'</b></span><span>Нові через '+hh+' год '+mm+' хв</span></div>'+
-  '<div class="pft aucf">'+f('all','Усі',AUC.lots.length)+f('blk','Чорний фон',AUC.lots.filter(aucOk.blk).length)+f('mono','Монохром',AUC.lots.filter(aucOk.mono).length)+f('num','Гарний номер',AUC.lots.filter(aucOk.num).length)+f('top','Від 500K',AUC.lots.filter(aucOk.top).length)+'</div>'+
+  '<div class="pft aucf">'+f('all','Усі',AUC.lots.length)+f('prem','💎 Преміум',AUC.lots.filter(aucOk.prem).length)+f('blk','Чорний фон',AUC.lots.filter(aucOk.blk).length)+f('mono','Монохром',AUC.lots.filter(aucOk.mono).length)+f('num','Гарний номер',AUC.lots.filter(aucOk.num).length)+f('top','Від 500K',AUC.lots.filter(aucOk.top).length)+'</div>'+
   '<div class="aucsort"><button data-aucs="hi" class="'+(aucS==='hi'?'on':'')+'">Дорожчі</button><button data-aucs="lo" class="'+(aucS==='lo'?'on':'')+'">Дешевші</button></div>'+
   (l.length?'<div class="grid">'+l.slice(0,aucN).map(x=>icard({u:'auc',g:x.g,c:x.c},'<span class="aucp">'+fmtk(x.price)+' ⭐</span>','data-lot="'+x.id+'"')).join('')+'</div>'+(l.length>aucN?'<button class="big alt" data-aucmore>Показати ще · '+(l.length-aucN)+'</button>':''):'<div class="empty">Тут лотів немає</div>')}
 function lotSheet(id){const x=AUC&&AUC.lots.find(y=>y.id===id);if(!x)return;const it={u:'auc',g:x.g,c:x.c},g=G(x.g),mv=x.price/Math.max(1,val(it));
@@ -1353,7 +1362,7 @@ document.addEventListener('click',async e=>{const t=e.target.closest('[data-boos
  if(d.admx)return admAct(d.admx);
  if(d.admg){admSaveGift();ADMG=d.admg;return adminSheet()}
  if(d.admgive!==undefined)return admGive();
- if(d.admgs){admSaveId();if(!ADMI.gs.includes(d.admgs)&&ADMI.gs.length<3)ADMI.gs.push(d.admgs);return adminSheet()}
+ if(d.admgs){admSaveId();if(ADMI.gs.length<3){ADMI.gs.push(d.admgs);hap('light')}else toast('Максимум 3 подарунки — прибери один ✕');return adminSheet()}
  if(d.admgsx!==undefined){admSaveId();ADMI.gs.splice(+d.admgsx,1);return adminSheet()}
  if(d.admidgo!==undefined)return admIdGo();
  if(d.admauc!==undefined){try{const r=(await admCall('auc'));AUC=null;ADMS=null;toast('Нових лотів: '+r.auction);adminSheet()}catch(e){}return}
@@ -1368,7 +1377,7 @@ document.addEventListener('click',async e=>{const t=e.target.closest('[data-boos
  if(d.askgo!==undefined){try{await call('ask_stars',{n:askN,msg:(($('askm')||{}).value||'').trim()});note('success');askSheet();if(tab==='mine')render()}catch(e){}return}
  if(d.admreq){const [id,ok]=d.admreq.split(':');try{await admCall('req',{id,ok:ok==='1'?1:0});toast(ok==='1'?'Видано ✅':'Відхилено');ADMR=null;await admUsers();adminSheet()}catch(e){}return}
  if(d.neg)return negStart(d.neg);
- if(d.tts!==undefined){TTS=!TTS;try{localStorage.setItem('tts',TTS?'1':'0')}catch(e){}if(!TTS)try{speechSynthesis.cancel()}catch(e){}t.textContent=TTS?'🔊':'🔇';if(TTS&&NEG){const l=NEG.msgs.filter(m=>m.b);speak(l.slice(-1).map(m=>m.t),NEG.who)}return}
+ if(d.tts!==undefined){TTS=!TTS;try{localStorage.setItem('tts',TTS?'1':'0')}catch(e){}if(!TTS)ttsStop();t.textContent=TTS?'🔊':'🔇';if(TTS&&NEG){const l=NEG.msgs.filter(m=>m.b);speak(l.slice(-1).map(m=>m.t),NEG.who)}return}
  if(d.negq)return negSay(d.negq);
  if(d.negacc!==undefined)return negOp('accept');
  if(d.negleave!==undefined)return negOp('leave');

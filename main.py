@@ -12,7 +12,7 @@ GiftBox — особиста веб-гра з колекційними пода�
 На Railway: див. ІНСТРУКЦІЯ.txt (змінні GAME_PASSWORD і DATA_DIR=/data, том /data).
 Сторонні бібліотеки не потрібні.
 """
-import gzip, hashlib, math, hmac, json, os, random, re, secrets, sqlite3, threading, time
+import base64, gzip, hashlib, math, hmac, json, os, random, re, secrets, sqlite3, threading, time
 import urllib.request, urllib.error
 from concurrent.futures import ThreadPoolExecutor
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
@@ -508,14 +508,20 @@ def by_price():
     return sorted(GIFTS.values(), key=lambda g: g["price"])
 
 CASE_DEFS = [
-    # назва, звідки подарунки (частка за ціною), шанс колекційного, шанс чорного фону, шанс монохрому, колір, опис
+    # назва, звідки подарунки (частка за ціною), шанс колекційного, шанс чорного фону, шанс монохрому, колір, опис, [додатково]
     ("Копійчаний", (0, .35), 0, 0, 0, "#8e9bb5", "Найдешевші подарунки"),
-    ("Стартовий", (0, .5), .03, 0, 0, "#3fa7ff", "Звичайні подарунки, іноді колекційні"),
-    ("Святковий", (.25, .75), .06, 0, 0, "#b26bff", "Середні подарунки"),
-    ("Легендарний", (.5, 1), .1, 0, 0, "#ffb020", "Найдорожчі колекції"),
+    ("Стартовий", (0, .5), .05, 0, 0, "#3fa7ff", "Звичайні подарунки, 5% — колекційний"),
+    ("Святковий", (.25, .75), .09, 0, 0, "#b26bff", "Середні подарунки, 9% — колекційний"),
+    ("Легендарний", (.5, 1), .14, 0, 0, "#ffb020", "Найдорожчі колекції, 14% — колекційний"),
     ("Колекційний", (0, 1), 1, 0, 0, "#34c759", "Завжди колекційний: модель, фон, символ, номер"),
-    ("Монохром", (0, 1), 1, 0, .35, "#ff5fa2", "Колекційний, 35% — монохром"),
-    ("Чорний", (.3, 1), 1, .4, 0, "#1d1d22", "Колекційний, 40% — чорний фон"),
+    ("Монохром", (0, 1), 1, 0, .45, "#ff5fa2", "Колекційний, 45% — монохром"),
+    ("Чорний", (.3, 1), 1, .5, 0, "#1d1d22", "Колекційний, 50% — чорний фон"),
+    ("Номерний", (0, 1), 1, 0, 0, "#26d0c9", "Колекційний, 30% — гарний номер: 777, AAA, 123, 💎💎💎", {"num": .3}),
+    ("Білий", (.2, 1), 1, 0, 0, "#dfe6f0", "Колекційний, 35% — білий монохром", {"look": "white", "look_p": .35}),
+    ("Золотий", (.2, 1), 1, 0, 0, "#ffcf40", "Колекційний, 35% — золотий сет", {"look": "gold", "look_p": .35}),
+    ("Нуар", (.35, 1), 1, 0, 0, "#0b0b0f", "Колекційний, 20% — чорний монохром (чорне на чорному)", {"look": "black", "look_p": .2}),
+    ("Преміум", (.5, 1), 1, 0, 0, "#ff3b6b", "40% — преміум-вигляд (чорний/білий монохром, золото, монохром) і 20% — гарний номер",
+     {"look": ["black", "white", "gold", "mono"], "look_p": .4, "num": .2}),
 ]
 
 CASE_MARKUP = 2.2   # кейси вдвічі дорожчі за середній дроп
@@ -524,16 +530,20 @@ def build_cases():
     gs = by_price(); n = len(gs)
     if n < 3: return []
     out = []
-    for name, (lo, hi), pc, pb, pm, col, desc in CASE_DEFS:
+    for name, (lo, hi), pc, pb, pm, col, desc, *ex in CASE_DEFS:
+        ex = ex[0] if ex else {}
         src = [g for g in gs if not g.get("basic")] if pc >= 1 else gs; n = len(src) or 1
         pool = src[int(lo * n):max(int(lo * n) + 3, int(hi * n))] or src
         w = [1 / g["price"] ** 1.1 for g in pool]; t = sum(w); w = [x / t for x in w]
         ev = sum(g["price"] * p for g, p in zip(pool, w))
         if pc:   # очікувана цінність колекційних — швидка оцінка
-            mult = 1.7 + pb * 2.5 + pm * 3.0
+            lk = ex.get("look"); lp = ex.get("look_p", 0)
+            lm = {"white": 9, "gold": 7, "black": 60, "mono": 4}
+            lmult = (sum(lm[x] for x in lk) / len(lk) if isinstance(lk, list) else lm.get(lk, 0)) if lk else 0
+            mult = 1.7 + pb * 1.2 + pm * 3.0 + lp * lmult + ex.get("num", 0) * 5
             ev = ev * (1 - pc) + ev * mult * pc
         out.append({"name": name, "price": max(25, int(round(ev * CASE_MARKUP / 5) * 5)), "coll": pc, "black": pb, "mono": pm,
-                    "color": col, "desc": desc, "pool": [{"id": g["id"], "p": round(p, 4)} for g, p in zip(pool, w)]})
+                    "color": col, "desc": desc, "ex": ex, "pool": [{"id": g["id"], "p": round(p, 4)} for g, p in zip(pool, w)]})
     return out
 
 # ---------------- Гравець ----------------
@@ -618,7 +628,7 @@ def look_kinds(gid, m, b):
     col = model_color(gid, m)
     out = []
     blk = is_black_bd(b)
-    if blk: out.append(("Чорний фон", 4.0, "blk"))
+    if blk: out.append(("Чорний фон", 1.8, "blk"))
     if not col: return out
     hm, sm, lm = col; hb, sb, lb = hex_hsl(BACKDROPS[b][1])
     if blk and lm < 0.30 and sm < 0.45:
@@ -632,8 +642,6 @@ def look_kinds(gid, m, b):
     if (sb >= 0.25 and sm >= 0.25 and _hd(hm, hb) < 14 and abs(lm - lb) < 0.25) or \
        (sb < 0.12 and sm < 0.12 and abs(lm - lb) < 0.15 and not blk):
         out.append(("Монохром", 4.0, "mono")); return out
-    if blk and sm > 0.55 and 0.40 <= lm <= 0.75:
-        out.append(("Неон", 2.5, "neon")); return out
     if abs(lm - lb) < 0.10 and _hd(hm, hb) > 70 and sm > 0.2 and sb > 0.2:
         out.append(("Невдале поєднання", 0.75, "clash")); return out
     if sb < 0.15 and sm < 0.15 and not blk:
@@ -667,7 +675,24 @@ def finish_coll(gid, c):
     c["nr"] = code_grade(c.get("code") or "")[1]
     c["k"], c["vt"], c["mono"] = coll_value(gid, c); c["blk"] = is_black_bd(c["b"]); return c
 
-def mk_coll(gid, black=0.0, mono=0.0, boost=None):
+GREAT_CODES = ["777", "000", "001", "007", "999", "111", "555", "AAA", "ZZZ", "XXX", "123", "321", "ABC", "XYZ",
+               "GOD", "VIP", "TOP", "ACE", "WIN", "NFT", "TON", "🔥🔥🔥", "💎💎💎", "👑👑👑", "⭐⭐⭐", "7", "A", "1", "👑", "💎"]
+def great_code():
+    """Гарний номер для преміум-подарунків і паків «Номерний»."""
+    c = random.choice(GREAT_CODES); return c
+
+LOOK_KEYS = ("black", "white", "gold", "mono")
+def look_pairs(gid, want, cached_only=False):
+    """Усі пари (модель, фон), які дають потрібний вигляд. want: black/white/gold/mono/blk."""
+    g = ALL.get(gid) or {}; out = []
+    for m in (GIFTS.get(gid) or {}).get("ok", []):
+        if cached_only and not MCOL.get(f"{gid}:{m}"): continue
+        for bi in range(len(BACKDROPS)):
+            ks = [k for _, _, k in look_kinds(gid, m, bi)]
+            if want in ks: out.append((m, bi))
+    return out
+
+def mk_coll(gid, black=0.0, mono=0.0, boost=None, look=None, look_p=0.0, num=0.0):
     """Новий колекційний: модель, фон, символ, номер. black/mono — шанс підкрутити чорний фон або монохром (для кейсів)."""
     g = GIFTS.get(gid)
     if not g or g.get("basic") or not g["ok"]: return None   # звичайні подарунки Telegram не покращуються
@@ -686,7 +711,12 @@ def mk_coll(gid, black=0.0, mono=0.0, boost=None):
                 hb, sb, lb = hex_hsl(BACKDROPS[i][1]); d = abs(col[0] - hb) % 360
                 return min(d, 360 - d) + (0 if (sb >= .16) == (col[1] >= .2) else 90)
             b = min(range(len(BACKDROPS)), key=dist)
+    if look and random.random() < look_p:
+        want = random.choice(look) if isinstance(look, (list, tuple)) else look
+        prs = look_pairs(gid, want)
+        if prs: m, b = random.choice(prs)
     code, _, tag = mk_code()
+    if num and random.random() < num: code = great_code()
     return finish_coll(gid, {"code": code, "nr": tag, "m": m, "b": b, "s": s})
 
 STICKERS = ["⭐", "🔥", "💎", "👑", "🍀", "🎁", "❤️", "🚀", "🌙", "⚡", "🎲", "🐸", "🦄", "🍒"]
@@ -845,7 +875,22 @@ ID_PACKS = [  # паки для ID
     {"k": "mirror", "name": "Дзеркальний","price": 4500, "color": "#4fc3f7", "desc": "Завжди дзеркальний (A1A) · шанс на три однакові"},
     {"k": "gift",   "name": "Подарунковий","price": 14500,"color": "#ff4f9a", "desc": "Завжди є анімований подарунок у ID · шанс на 2–3"},
     {"k": "legend", "name": "Легендарний","price": 17000, "color": "#ffc531", "desc": "Тільки круті: 3 однакові, послідовності, слова, 777"},
+    {"k": "lucky",  "name": "Щасливий",   "price": 0, "color": "#34c759", "desc": "Найкращий з 4 випадкових ID"},
+    {"k": "seq",    "name": "Сходинки",   "price": 0, "color": "#5b8cff", "desc": "Завжди послідовність: 123, ABC, 987 · шанс на 777"},
+    {"k": "word",   "name": "Словесний",  "price": 0, "color": "#ff8a65", "desc": "Завжди слово: TOP, GOD, CAT, NFT…"},
+    {"k": "zero",   "name": "Нульовий",   "price": 0, "color": "#90a4ae", "desc": "Номери 000–099 · шанс на 000, 001, 007"},
+    {"k": "twin",   "name": "Близнюки",   "price": 0, "color": "#ab47bc", "desc": "Два однакові символи · 12% — три однакові"},
+    {"k": "triple", "name": "Трійка",     "price": 0, "color": "#ff3b6b", "desc": "Завжди 3 однакові: 555, KKK · шанс на 777/000"},
+    {"k": "giftx3", "name": "Колекціонер","price": 0, "color": "#e040fb", "desc": "2–3 подарунки в ID · 2% — три однакові"},
 ]
+def price_id_packs():
+    for pk in ID_PACKS:
+        if pk["price"]: continue
+        tot = 0
+        for _ in range(3000):
+            x = fill_id({"u": ""}, mk_idcode_kind(pk["k"])[0]); tot += x["v"]
+        pk["price"] = int(round(tot / 3000 * 1.15 / 500) * 500) or 500
+
 def mk_idcode_kind(kind="basic", pref=""):
     L, D = "ABCDEFGHIJKLMNOPQRSTUVWXYZ", "0123456789"
     if kind == "sticker":
@@ -882,6 +927,33 @@ def mk_idcode_kind(kind="basic", pref=""):
         for i in pos: c[i] = "◇"
         if n >= 2 and random.random() < .3:   # однакові подарунки
             for i in sorted(pos)[1:]: c[i] = "◆"
+        return "".join(c), 0
+    if kind == "seq":
+        if random.random() < .03: return random.choice(["777", "000", "111"]), 0
+        m = random.choice([L, D]); i = random.randrange(len(m) - 2); c = m[i:i + 3]
+        return (c[::-1] if random.random() < .5 else c), 0
+    if kind == "word":
+        if random.random() < .06: return random.choice([w for w in ID_MYTH if w.isalpha()]), 0
+        return random.choice(sorted(CODE_WORDS)), 0
+    if kind == "zero":
+        r = random.random()
+        if r < .04: return random.choice(["000", "001", "007"]), 0
+        return ("%03d" % random.randint(0, 10 if r < .3 else 99)), 0
+    if kind == "twin":
+        A = L + D; a = random.choice(A)
+        if random.random() < .12: return a * 3, 0
+        b2 = random.choice(A)
+        while b2 == a: b2 = random.choice(A)
+        return "".join(random.sample([a, a, b2], 3)), 0
+    if kind == "triple":
+        if random.random() < .05: return random.choice(["777", "000", "999", "111"]), 0
+        return random.choice(L + D) * 3, 0
+    if kind == "giftx3":
+        r = random.random()
+        if r < .02: return "◇◆◆", 0
+        n = 3 if r < .14 else 2
+        c = list(random.choice(L + D) * 3)
+        for i in random.sample(range(3), n): c[i] = "◇"
         return "".join(c), 0
     if kind == "legend":
         r = random.random()
@@ -985,7 +1057,7 @@ class GameError(Exception): pass
 # Спільний для всіх акаунтів ринок уже покращених «крутих» подарунків (чорні фони, монохроми, рідкісні моделі,
 # гарні номери) до 3 000 000 ⭐. Щодоби — нові лоти; куплений лот зникає для всіх.
 AUC_N, AUC_MAX, AUC_MIN = 320, 15_000_000, 2_000
-AUC_VER = 2   # змінилась оцінка — лоти перегенеровуються
+AUC_VER = 3   # змінилась оцінка — лоти перегенеровуються
 MARKET_FEE, MARKET_MAX = 0.05, 30   # комісія маркету 5%, до 30 лотів на гравця
 
 def auc_lot(gid):
@@ -998,6 +1070,21 @@ def auc_lot(gid):
     if not (AUC_MIN <= price <= AUC_MAX): return None
     return {"id": secrets.token_hex(4), "g": gid, "c": best, "price": price}
 
+PREM_N, PREM_MIN = 40, 1_000_000
+PREM_KINDS = [("black", .28), ("white", .17), ("gold", .17), ("mono", .2), ("blk", .18)]
+def prem_lot(gid):
+    """Преміум-лот: гарний вигляд + часто гарний номер, ціна від 1 млн."""
+    want = random.choices([k for k, _ in PREM_KINDS], weights=[w for _, w in PREM_KINDS])[0]
+    prs = look_pairs(gid, want, cached_only=True)
+    if not prs: return None
+    m, bi = random.choice(prs); g = GIFTS[gid]
+    s_ = wpick([p["w"] for p in g["pats"]])
+    code = great_code() if (want == "blk" or random.random() < .55) else mk_code()[0]
+    c = finish_coll(gid, {"code": code, "m": m, "b": bi, "s": s_})
+    price = int(ALL[gid]["price"] * c["k"] * random.uniform(1.05, 1.25))
+    if not (PREM_MIN <= price <= AUC_MAX): return None
+    return {"id": secrets.token_hex(4), "g": gid, "c": c, "price": price, "prem": 1}
+
 def auction_lots():
     day = int(time.time() // 86400); a = kv_get("auction") or {}
     if a.get("day") != day or a.get("v") != AUC_VER or (a.get("n0", 0) < AUC_N and len(GIFTS) > a.get("ng", 0)):
@@ -1006,6 +1093,13 @@ def auction_lots():
         while pool and len(lots) < AUC_N and tries < AUC_N * 12:
             tries += 1; lot = auc_lot(random.choice(pool))
             if lot: lots.append(lot)
+        prem, t2 = [], 0
+        rich = sorted(pool, key=lambda x: -ALL[x]["price"])[:max(10, len(pool) // 2)]
+        while rich and len(prem) < PREM_N and t2 < 9000:
+            t2 += 1; lot = prem_lot(random.choice(rich))
+            if lot and not any(l["g"] == lot["g"] and l["c"]["m"] == lot["c"]["m"] and l["c"]["b"] == lot["c"]["b"] for l in prem):
+                prem.append(lot)
+        lots = prem + lots
         lots.sort(key=lambda x: -x["price"])
         bought = a.get("bought", 0) if a.get("day") == day else 0
         a = {"day": day, "v": AUC_VER, "lots": lots, "n0": len(lots), "ng": len(GIFTS), "bought": bought}
@@ -1325,7 +1419,11 @@ def _neg_action(op, b, u):
         s["log"].append({"b": 0, "t": txt})
         if s["phase"] == "price":
             pr = _price_of(txt)
-            if not pr: say("Назви ціну числом, наприклад 5000."); return neg_view(s)
+            if not pr:
+                ai = b.get("_ai")
+                if ai and ai.get("stage") == "chat": s["trust"] = max(0, min(100, s["trust"] + max(-5, min(3, ai["d"])))); s["ai"] = True; say(ai["reply"])
+                else: say(random.choice(["Назви ціну числом, наприклад 5000.", "То скільки хочеш? Напиши число 🙂", "Ціну скажи — скільки зірок?"]))
+                return neg_view(s)
             s["price"] = pr; v = f["value"]
             ai = b.get("_ai")
             if ai and ai.get("stage") == "price":
@@ -1359,7 +1457,11 @@ def _neg_action(op, b, u):
             return neg_decide(s, u)
         if s["phase"] == "haggle":
             pr = _price_of(txt)
-            if not pr: say("Зараз торгуємось 🙂 Напиши лише нову ціну числом (напр. 7000) або тисни «Згоден»."); return neg_view(s)
+            if not pr:
+                ai = b.get("_ai")
+                if ai and ai.get("stage") == "chat": s["trust"] = max(0, min(100, s["trust"] + max(-5, min(3, ai["d"])))); say(ai["reply"])
+                else: say("Зараз торгуємось 🙂 Напиши лише нову ціну числом (напр. 7000) або тисни «Згоден».")
+                return neg_view(s)
             s["price"] = pr; s["left"] -= 1
             return neg_decide(s, u)
     if op == "accept" and s["phase"] == "haggle" and s.get("offer"):
@@ -1407,17 +1509,72 @@ PERSONA_TXT = {
 
 def neg_ai_ctx(user, b):
     u = kv_get(pkey(user)) or {}; s = u.get("neg")
-    if not s or s.get("phase") not in ("price", "ask"): return None
+    if not s or s.get("phase") not in ("price", "ask", "haggle"): return None
     txt = str(b.get("text") or "").strip()[:300]
     if not txt: return None
-    if s["phase"] == "price":
+    stage = s["phase"]
+    if stage in ("price", "haggle"):
         price = _price_of(txt)
-        if not price: return None
+        if stage == "haggle" and price: return None   # торг цифрами рахує гра
+        if not price: stage = "chat"; price = s.get("price")
     else: price = s.get("price")
     per = NEG_PERSONAS[s["p"]]
     return {"who": per["n"], "style": PERSONA_TXT.get(per["n"], ""), "like": per["like"], "facts": s["f"], "trust": s["trust"],
-            "stage": s["phase"], "price": price, "log": s["log"][-12:], "text": txt,
+            "stage": stage, "phase": s["phase"], "offer": s.get("offer"), "price": price, "log": s["log"][-12:], "text": txt,
             "left": len(s["qs"]) - s["qi"] - (0 if s["phase"] == "price" else 1)}
+
+# ---------- Озвучка покупців: живі голоси Gemini TTS (з кешем); якщо недоступно — голос браузера ----------
+TTS_MODEL = os.environ.get("GEMINI_TTS_MODEL", "gemini-2.5-flash-preview-tts").strip()
+TTS_PAUSE = [0.0]
+TTS_DIR = os.path.join(DATA, "tts")
+# голос Gemini + як говорити (усі — бадьоро й природно, без похмурості)
+TTS_VOICES = {
+    "Сєва": ("Puck", "легко, з усмішкою, по-дружньому"),
+    "Колекціонер Макс": ("Charon", "впевнено й зацікавлено, як знавець"),
+    "Скептик Олег": ("Orus", "з легкою іронією, але жваво"),
+    "Багатій Арсеній": ("Algenib", "солідно й задоволено, трохи вальяжно"),
+    "Номерна Аліна": ("Kore", "енергійно й весело"),
+    "Мама Монохрому": ("Aoede", "тепло й доброзичливо"),
+    "Торгаш Вітьок": ("Fenrir", "швидко, хитрувато й весело, як на базарі"),
+    "Школяр Тимур": ("Leda", "дуже бадьоро, по-підлітковому, з захватом"),
+    "Бабця Галя": ("Sulafat", "лагідно й душевно, як добра бабуся"),
+}
+def wav_wrap(pcm, rate=24000):
+    return (b"RIFF" + struct.pack("<I", 36 + len(pcm)) + b"WAVEfmt " + struct.pack("<IHHIIHH", 16, 1, 1, rate, rate * 2, 2, 16)
+            + b"data" + struct.pack("<I", len(pcm)) + pcm)
+
+def tts_audio(text, who):
+    """→ (wav bytes, None) або (None, причина). Кешує на диску, щоб одна фраза не витрачала ліміт двічі."""
+    text = re.sub(r"[\U0001F300-\U0001FAFF\u2600-\u27BF\uFE0F]", "", str(text or "")).replace("⭐", " зірок").strip()[:300]
+    if not text: return None, "empty"
+    voice, style = TTS_VOICES.get(who, ("Zephyr", "жваво й дружньо"))
+    key = hashlib.sha1(f"{TTS_MODEL}|{voice}|{style}|{text}".encode()).hexdigest()
+    fp = os.path.join(TTS_DIR, key + ".wav")
+    if os.path.exists(fp):
+        with open(fp, "rb") as fh: return fh.read(), None
+    if not AI_KEY: return None, "nokey"
+    if TTS_PAUSE[0] > time.time(): return None, "limit"
+    body = {"contents": [{"parts": [{"text": f"Скажи українською, {style}, природно, як жива людина в чаті: {text}"}]}],
+            "generationConfig": {"responseModalities": ["AUDIO"], "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice}}}}}
+    try:
+        req = urllib.request.Request(f"https://generativelanguage.googleapis.com/v1beta/models/{TTS_MODEL}:generateContent?key={AI_KEY}",
+                                     data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=40) as f: d = json.loads(f.read())
+        part = next(x for x in d["candidates"][0]["content"]["parts"] if "inlineData" in x)["inlineData"]
+        rate = int((re.search(r"rate=(\d+)", part.get("mimeType", "")) or [0, 24000])[1])
+        wav = wav_wrap(base64.b64decode(part["data"]), rate)
+        os.makedirs(TTS_DIR, exist_ok=True)
+        with open(fp, "wb") as fh: fh.write(wav)
+        return wav, None
+    except urllib.error.HTTPError as e:
+        if e.code == 429:
+            TTS_PAUSE[0] = time.time() + 600; print("Озвучка: ліміт Gemini TTS — 10 хв голос браузера")
+            return None, "limit"
+        if e.code in (400, 403, 404):
+            TTS_PAUSE[0] = time.time() + 3600; print(f"Озвучка: модель {TTS_MODEL} недоступна ({e.code}) — голос браузера")
+        return None, "fail"
+    except Exception as e:
+        print("Озвучка: помилка", e); return None, "fail"
 
 def gemini_neg(ctx):
     f = ctx["facts"]
@@ -1436,7 +1593,11 @@ def gemini_neg(ctx):
         "Якщо продавець збрехав (сказав неправду про факти), постав \"lie\": true і додай \"fooled\": альтернативну репліку, ніби ти ПОВІРИВ у цю брехню (і, якщо треба, з тим самим наступним питанням). "
         "Відповідай ТІЛЬКИ JSON: {\"reply\": \"твоя репліка\", \"trust_delta\": ціле число, \"lie\": true/false, \"fooled\": \"репліка, якщо повірив\"}.")
     hist = "\n".join(("Покупець: " if m["b"] else "Продавець: ") + m["t"] for m in ctx["log"])
-    if ctx["stage"] == "price":
+    if ctx["stage"] == "chat":
+        task = ("Продавець ще не назвав ціну, а просто пише тобі. Відповідай на його репліку живо, у своєму характері, і попроси назвати ціну в зірках числом. trust_delta від -5 до +3."
+                if ctx["phase"] == "price" else
+                f"Ви торгуєтесь: ти пропонуєш {ctx['offer']} зірок. Продавець пише щось, але не нову ціну. Відповідай у характері й попроси або погодитися, або назвати свою ціну числом. trust_delta від -5 до +3.")
+    elif ctx["stage"] == "price":
         task = (f"Продавець назвав ціну: {ctx['price']} зірок (реальна цінність ~{f['value']}). Відреагуй на ціну (завищена/нормальна/підозріло низька — trust_delta від -15 до +5) "
                 "і в тій самій репліці постав перше питання про подарунок (модель, фон, символ, номер, рідкість, чорний фон, монохром — щось одне).")
     elif ctx["left"] > 0:
@@ -1787,7 +1948,8 @@ def action(name, b, user):
         c = CASES[int(b.get("i", 0)) % len(CASES)]
         pay(c["price"])
         gid = random.choices([x["id"] for x in c["pool"]], weights=[x["p"] for x in c["pool"]])[0]
-        coll = mk_coll(gid, c.get("black", 0), c.get("mono", 0)) if random.random() < c.get("coll", 0) else None
+        ex = c.get("ex") or {}
+        coll = mk_coll(gid, c.get("black", 0), c.get("mono", 0), look=ex.get("look"), look_p=ex.get("look_p", 0), num=ex.get("num", 0)) if random.random() < c.get("coll", 0) else None
         it = new_item(gid, coll); u["inv"].append(it); res["item"] = it; stat("cases")
     elif name == "mystery":
         gs = by_price()
@@ -1992,7 +2154,7 @@ class H(BaseHTTPRequestHandler):
     def send(self, code, body, ctype="application/json", cache=0, extra=None):
         if isinstance(body, (dict, list)): body = json.dumps(body, ensure_ascii=False)
         if isinstance(body, str): body = body.encode()
-        gz = len(body) > 1400 and "gzip" in self.headers.get("Accept-Encoding", "") and not ctype.startswith("image/")
+        gz = len(body) > 1400 and "gzip" in self.headers.get("Accept-Encoding", "") and not ctype.startswith(("image/", "audio/"))
         if gz: body = gzip.compress(body, 6)
         self.send_response(code)
         self.send_header("Content-Type", ctype + ("; charset=utf-8" if ctype.startswith(("text", "application/json")) else ""))
@@ -2041,6 +2203,12 @@ class H(BaseHTTPRequestHandler):
             return self.send(302, "", "text/plain", extra={"Location": "/", "Set-Cookie": cookie(user)})
         user = authed(self)
         if not user: return self.send(401, {"error": "Увійди знову"})
+        if self.path == "/tts":
+            try: b0 = json.loads(raw or b"{}")
+            except Exception: b0 = {}
+            wav, why = tts_audio(b0.get("t", ""), str(b0.get("who", "")))
+            if wav: return self.send(200, wav, "audio/wav")
+            return self.send(204, b"", "text/plain", extra={"X-TTS": why or "fail"})
         m = re.fullmatch(r"/api/(\w+)", self.path)
         try: body = json.loads(raw or b"{}")
         except Exception: body = {}
@@ -2055,7 +2223,7 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, {"error": str(e)})
 
 def main():
-    load_catalog(); load_basic(); MCOL.update(kv_get("mcol") or {}); refresh_ready()
+    load_catalog(); load_basic(); MCOL.update(kv_get("mcol") or {}); refresh_ready(); price_id_packs()
     threading.Thread(target=checker, daemon=True).start()
     threading.Thread(target=bot_loop, daemon=True).start()
     threading.Thread(target=market_bots_loop, daemon=True).start()
