@@ -918,7 +918,13 @@ def id_score(c, gs=None, gc=None):
 
 def id_tier(c, gs=None, gc=None):
     k, _ = id_score(c, gs, gc)
-    return sum(1 for b in ID_TIER_K if k >= b)
+    t = sum(1 for b in ID_TIER_K if k >= b)
+    real = [g for g in (gs or []) if g]
+    ncoll = sum(1 for x in (gc or []) if x)
+    same = max((real.count(g) for g in set(real)), default=0)
+    if ncoll >= 2 or same >= 3: t = max(t, 7)          # SSS: 2+ покращені подарунки або 3 однакові
+    elif ncoll >= 1 or same >= 2: t = max(t, 6)        # SS: 1 покращений або 2 однакові
+    return t
 
 # Звідки береться ID: категорії з базовими шансами. Паки нічого не гарантують — лише множать шанси.
 ID_CATS = [("myth", .0003), ("triple", .0015), ("seq", .003), ("small", .003), ("word", .006), ("num100", .012),
@@ -1028,7 +1034,7 @@ def coll_mini(gid):
     c = mk_coll(gid) if gid in GIFTS and not GIFTS[gid].get("basic") else None
     return c and {k: c[k] for k in ("m", "b", "s", "code", "k")}
 
-def fill_id(x, code, roll_coll=True):
+def fill_id(x, code, roll_coll=False):
     """Підставляє справжні подарунки замість ◇/◆ і рахує рідкість.
     Кожен подарунок: друге коло з 5 однакових, один із них покращений (20%) → колекційний."""
     gs = []; gc = []; spins = []
@@ -1044,6 +1050,7 @@ def fill_id(x, code, roll_coll=True):
             spins.append({"win": win, "hit": hit})
         gc.append(cm)
     x["code"] = code.replace("◆", "◇"); x["gs"] = gs; x["gc"] = gc; x["packed"] = False
+    x["gfree"] = [0 if c else 1 for c in gc]      # на кожен новий подарунок — 1 безкоштовна спроба покращення
     if spins: x["spins"] = spins
     else: x.pop("spins", None)
     return id_fix(x)
@@ -1054,10 +1061,21 @@ def id_fix(x):
     return x
 
 ID_GUP_K = 0.22   # ціна спроби покращити подарунок в ID = 22% від приросту цінності (шанс 1/5)
+def id_obj(u, uid):
+    """ID для редагування: зі списку або активний (uid == "pid"). → (x, зберегти_назад)."""
+    if uid == "pid" and len(u.get("pid", "")) in (1, 2, 3, 4):
+        x = {"u": "pid", "packed": False, "code": u["pid"], "gs": list(u.get("pid_gs") or []), "gc": list(u.get("pid_gc") or []),
+             "gfree": list(u.get("pid_gfree") or [])}
+        def save():
+            u["pid_gs"], u["pid_gc"], u["pid_gfree"], u["pid_t"] = x["gs"], x.get("gc", []), x.get("gfree", []), x["t"]
+        return x, save
+    x = next((y for y in u.get("ids", []) if y["u"] == uid), None)
+    return x, (lambda: None)
+
 def idg_stash(u, x):
     """Подарунки з ID, що зникає (злиття), — у колекцію ID-подарунків."""
     for g, c in zip(x.get("gs") or [], (x.get("gc") or []) + [None] * 4):
-        if g: u.setdefault("idg", []).append({"u": secrets.token_hex(5), "g": g, "c": c})
+        if g: u.setdefault("idg", []).append({"u": secrets.token_hex(5), "g": g, "c": c, "f": 0})
 
 def id_gup_costs(x):
     """Скільки коштує спроба покращити кожен (ще не колекційний) подарунок в ID; 0 — не можна."""
@@ -1132,7 +1150,8 @@ def load_player(user):
 def public(u):
     st = u.get("st", {}); lv, prog = level(st.get("spent", 0))
     return {"user": u.get("user", ""), "bal": u["bal"], "inv": u["inv"], "bonusIn": max(0, int(u["last"] + BONUS_EVERY - time.time())),
-            "pid": u["pid"], "pid_t": u.get("pid_t", 0), "pid_gs": u.get("pid_gs", []), "pid_gc": u.get("pid_gc", []), "no_offers": bool(u.get("no_offers")), "idg": u.get("idg", []), "ids": u.get("ids", []), "nick": u["nick"], "st": st, "lv": lv, "prog": round(prog, 3), "since": u["since"],
+            "pid": u["pid"], "pid_t": u.get("pid_t", 0), "pid_gs": u.get("pid_gs", []), "pid_gc": u.get("pid_gc", []), "pid_gfree": u.get("pid_gfree", []), "pid_v": id_value({"code": u.get("pid", ""), "gs": u.get("pid_gs"), "gc": u.get("pid_gc")}),
+            "pid_lab": id_score(u.get("pid", ""), u.get("pid_gs"), u.get("pid_gc"))[1] if u.get("pid") else "", "no_offers": bool(u.get("no_offers")), "show": u.get("show", {"g": [], "i": []}), "idg": u.get("idg", []), "ids": u.get("ids", []), "nick": u["nick"], "st": st, "lv": lv, "prog": round(prog, 3), "since": u["since"],
             "sold": u.get("_sold", []), "offer": u.get("offer"), "notes": u.get("_notes", []), "req": u.get("req_pending")}
 
 class GameError(Exception): pass
@@ -1965,6 +1984,7 @@ def admin_op(op, b, me, u_me):
             x["gs"] = [want[min(k, len(want) - 1)] for k in range(code.count("◇"))]
             cl = b.get("gcoll") or []
             x["gc"] = [coll_mini(g) if (k < len(cl) and cl[k]) else None for k, g in enumerate(x["gs"])]
+            x["gfree"] = [0 if c else 1 for c in x["gc"]]
             x.pop("spins", None); id_fix(x)
         p.setdefault("ids", []).append(x); r["id"] = x
         if b.get("active"):   # одразу поставити як ID профілю
@@ -2019,9 +2039,9 @@ def action(name, b, user):
         if not out: raise GameError("Немає запакованих ID")
         res["ids"] = out
     elif name == "sell_ids":   # швидко продати багато ID: усі до певної рідкості
-        tmax = int(b.get("tmax", 0)); keep = []; got = 0; n = 0
+        tmax = int(b.get("tmax", 0)); keep = []; got = 0; n = 0; pick = set(b.get("ids") or [])
         for x in u["ids"]:
-            if not x.get("packed") and x.get("t", 0) <= tmax:
+            if not x.get("packed") and (x["u"] in pick if pick else x.get("t", 0) <= tmax):
                 got += int(id_value(x) * SELL_RATE); n += 1
             else: keep.append(x)
         if not n: raise GameError("Немає ID такої рідкості")
@@ -2034,8 +2054,7 @@ def action(name, b, user):
         kind = "giftx3" if V >= 3_000_000 else "legend" if V >= 300_000 else random.choice(["seq", "word", "triple"]) if V >= 60_000 else random.choice(["mirror", "letters", "digits", "twin"]) if V >= 10_000 else "basic"
         cands = [mk_idcode_kind(kind)[0] for _ in range(3 if V >= 10_000 else 2)]
         best = max((fill_id({"u": secrets.token_hex(5)}, c) for c in cands), key=lambda x: x["v"])
-        for x in xs:
-            idg_stash(u, x); u["ids"].remove(x)
+        for x in xs: u["ids"].remove(x)
         u["ids"].append(best); stat("id_merge"); res = {"id": best, "kind": kind, "spent": V}
     elif name == "id_reroll":   # перекрутити один символ ID
         x = next((i for i in u["ids"] if i["u"] == b.get("id")), None)
@@ -2065,9 +2084,9 @@ def action(name, b, user):
         else:
             if x.get("packed"): raise GameError("Спочатку розпакуй")
             u["ids"].remove(x)
-            old = id_fix({"u": secrets.token_hex(5), "packed": False, "code": u["pid"], "gs": u.get("pid_gs", []), "gc": u.get("pid_gc", [])})
+            old = id_fix({"u": secrets.token_hex(5), "packed": False, "code": u["pid"], "gs": u.get("pid_gs", []), "gc": u.get("pid_gc", []), "gfree": u.get("pid_gfree", [])})
             u["ids"].append(old)
-            u["pid"], u["pid_t"], u["pid_gs"], u["pid_gc"] = x["code"], x["t"], x.get("gs", []), x.get("gc", [])
+            u["pid"], u["pid_t"], u["pid_gs"], u["pid_gc"], u["pid_gfree"] = x["code"], x["t"], x.get("gs", []), x.get("gc", []), x.get("gfree", [])
     elif name == "admin":   # адмін-панель
         if not ADMIN_CODE: raise GameError("Код адміна не задано (змінна ADMIN_CODE на Railway)")
         if not hmac.compare_digest(str(b.get("code", "")), ADMIN_CODE): raise GameError("Невірний код адміна")
@@ -2240,9 +2259,20 @@ def action(name, b, user):
     elif name == "no_offers":   # вимкнути / ввімкнути пропозиції «Продаси подарунок?» від ботів
         u["no_offers"] = bool(b.get("on")); u.pop("offer", None) if u["no_offers"] else None
         res = {"no_offers": u["no_offers"]}
-    elif name == "id_slot":   # ID-подарунки: зняти з місця / поставити в місце / поміняти
-        x = next((y for y in u.get("ids", []) if y["u"] == b.get("id")), None)
-        if not x or x.get("packed"): raise GameError("ID не знайдено (активний ID спершу зніми з профілю)")
+    elif name == "show":   # вітрина в профілі: подарунки (ліворуч) і ID (праворуч) з підписом
+        sh = u.setdefault("show", {"g": [], "i": []}); kind = "i" if b.get("kind") == "i" else "g"; uid = str(b.get("u", ""))
+        lst = sh.setdefault(kind, []); lst[:] = [x for x in lst if x["u"] != uid]
+        if b.get("op") != "del":
+            src = u["ids"] if kind == "i" else u["inv"]
+            if not any(x["u"] == uid for x in src) and not (kind == "i" and uid == "pid"): raise GameError("Цього вже немає")
+            if len(lst) >= 6: raise GameError("На вітрині максимум 6 штук — прибери щось")
+            lst.insert(0, {"u": uid, "t": re.sub(r"\s+", " ", str(b.get("t") or ""))[:90].strip()})
+        res = {"show": sh}
+    elif name == "id_slot":   # вимкнено: подарунки в ID міняти/знімати не можна
+        raise GameError("Подарунки в ID не можна міняти чи знімати")
+    elif name == "id_slot_off":
+        x, save_x = id_obj(u, b.get("id"))
+        if not x or x.get("packed"): raise GameError("ID не знайдено")
         gs = x.get("gs") or []; gc = list(x.get("gc") or [None] * len(gs))
         while len(gc) < len(gs): gc.append(None)
         k = int(b.get("k", -1))
@@ -2252,23 +2282,27 @@ def action(name, b, user):
             it = next((y for y in col if y["u"] == put), None)
             if not it: raise GameError("Цього ID-подарунка вже немає")
             col.remove(it)
+        fr = list(x.get("gfree") or []); fr += [0] * (len(gs) - len(fr))
         if gs[k] is not None:      # що стояло — в колекцію
-            col.append({"u": secrets.token_hex(5), "g": gs[k], "c": gc[k]})
-        gs[k] = put and it["g"] or None; gc[k] = put and it.get("c") or None
-        x["gs"] = gs; x["gc"] = gc; id_fix(x); res = {"id": x}
+            col.append({"u": secrets.token_hex(5), "g": gs[k], "c": gc[k], "f": fr[k]})
+        gs[k] = put and it["g"] or None; gc[k] = put and it.get("c") or None; fr[k] = put and it.get("f", 0) or 0
+        x["gfree"] = fr
+        x["gs"] = gs; x["gc"] = gc; id_fix(x); save_x(); res = {"id": x}
     elif name == "id_gup":    # покращити подарунок в ID: 5 однакових, 1 з них покращений
-        x = next((y for y in u.get("ids", []) if y["u"] == b.get("id")), None)
+        x, save_x = id_obj(u, b.get("id"))
         if not x or x.get("packed"): raise GameError("ID не знайдено")
         k = int(b.get("k", -1)); costs = id_gup_costs(x)
         if not 0 <= k < len(costs) or not costs[k]: raise GameError("Цей подарунок уже колекційний")
-        pay(costs[k]); gs = x["gs"]; gc = list(x.get("gc") or [None] * len(gs))
+        fr = list(x.get("gfree") or []); fr += [0] * (len(x["gs"]) - len(fr))
+        if not fr[k]: raise GameError("Спробу для цього подарунка вже використано")
+        fr[k] = 0; x["gfree"] = fr                     # одна безкоштовна спроба на подарунок
+        gs = x["gs"]; gc = list(x.get("gc") or [None] * len(gs))
         while len(gc) < len(gs): gc.append(None)
         win = random.randrange(5); hit = -1
         if random.random() < ID_COLL_P:
             cm = coll_mini(gs[k])
             if cm: gc[k] = cm; hit = win
-        x["gc"] = gc; id_fix(x); stat("upg")
-        if u.get("pid") == x["code"] and u.get("pid_gs") == x["gs"]: u["pid_gc"] = gc
+        x["gc"] = gc; id_fix(x); save_x(); stat("upg")
         res = {"id": x, "k": k, "spin": {"win": win, "hit": hit}}
     elif name == "auc_buy_id":
         a = auction_lots(); lot = next((x for x in a.get("idl", []) if x["id"] == b.get("id")), None)
